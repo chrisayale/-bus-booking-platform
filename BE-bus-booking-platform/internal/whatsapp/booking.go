@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"database/sql"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/bus-booking/BE-bus-booking-platform/internal/models"
@@ -75,11 +76,27 @@ func SearchJourneys(origin, destination, date string, agencyID string) ([]Journe
 
 	query += " ORDER BY j.departure_time"
 
+	log.Printf("[DEBUG-SearchJourneys] Query: %s", query)
+	log.Printf("[DEBUG-SearchJourneys] Args: %v", args)
+	log.Printf("[DEBUG-SearchJourneys] origin=%q, destination=%q, date=%q, agencyID=%q", origin, destination, date, agencyID)
+
 	err := DB.Select(&journeys, query, args...)
 	if err != nil {
+		log.Printf("[DEBUG-SearchJourneys] Error: %v", err)
 		return nil, err
 	}
-	return enrichJourneys(journeys), nil
+	log.Printf("[DEBUG-SearchJourneys] Found %d journeys before enrich", len(journeys))
+	for _, j := range journeys {
+		log.Printf("[DEBUG-SearchJourneys] Journey: ID=%s, OrgID=%s, RouteID=%s, BusID=%s, Date=%s, Time=%s, Status=%s",
+			j.ID, j.OrganizationID, j.RouteID, j.BusID, j.DepartureDate, j.DepartureTime, j.Status)
+	}
+
+	results := enrichJourneys(journeys)
+	log.Printf("[DEBUG-SearchJourneys] Found %d journeys after enrich", len(results))
+	for _, r := range results {
+		log.Printf("[DEBUG-SearchJourneys] Enriched: ID=%s, AgencyName=%s, Origin=%s, Destination=%s", r.ID, r.AgencyName, r.Origin, r.Destination)
+	}
+	return results, nil
 }
 
 func SearchUpcomingJourneys(origin, destination string, limit int) ([]JourneyResult, error) {

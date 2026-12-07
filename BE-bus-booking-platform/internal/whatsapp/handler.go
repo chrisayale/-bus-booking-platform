@@ -1500,6 +1500,7 @@ func process(phone string, s *Session, text string, sender types.JID) string {
 		}
 
 		selectedAgency := s.Agencies[realIndex]
+		log.Printf("[DEBUG-AgencyChoice] Selected agency: Name=%s, ID=%s, realIndex=%d", selectedAgency.Name, selectedAgency.ID, realIndex)
 		s.SelectedAgencyID = selectedAgency.ID
 		s.SelectedAgency = selectedAgency
 		// After selecting an agency, proceed to agency menu
@@ -1529,6 +1530,7 @@ func process(phone string, s *Session, text string, sender types.JID) string {
 		// Handle date selection for agency voyages
 		if text == "1" {
 			s.Date = time.Now().Format("2006-01-02")
+			log.Printf("[DEBUG-AgencyDateChoice] SelectedAgencyID=%s, SelectedAgency.Name=%s, Date=%s", s.SelectedAgencyID, s.SelectedAgency.Name, s.Date)
 			s.PreviousStep = s.Step
 			s.Step = StepAgencyVoyages
 			// Get voyages for the selected agency and date

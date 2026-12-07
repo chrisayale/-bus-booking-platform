@@ -4,6 +4,7 @@ import (
 	"embed"
 	"fmt"
 	"log"
+	"os"
 	"sort"
 	"strings"
 
@@ -16,10 +17,23 @@ import (
 // - prefer_simple_protocol=true: forces simple protocol (no prepared statements)
 // - statement_cache_mode=disable: disables statement caching to prevent 08P01 errors
 // - binary_parameters=yes: uses binary parameter encoding to prevent parameter count mismatches
+//
+// NOTE: These parameters should only be added when connecting THROUGH PgBouncer or Neon.
+// When connecting directly to PostgreSQL, they will cause "unrecognized configuration parameter" errors.
 func EnsurePgBouncerParams(dbURL string) string {
 	if dbURL == "" {
 		return dbURL
 	}
+	// Only add PgBouncer params if explicitly requested via environment variable
+	// or if the URL already contains a PgBouncer/Neon host pattern
+	usePgBouncer := os.Getenv("USE_PGBOUNCER") == "true" ||
+		strings.Contains(dbURL, "pgbouncer") ||
+		strings.Contains(dbURL, "neon.tech")
+
+	if !usePgBouncer {
+		return dbURL
+	}
+
 	if !strings.Contains(dbURL, "prefer_simple_protocol=") {
 		if strings.Contains(dbURL, "?") {
 			dbURL += "&prefer_simple_protocol=true"
