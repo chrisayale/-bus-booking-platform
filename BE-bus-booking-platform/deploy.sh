@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-# Colors for output
+# Colors for output (local only)
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -42,25 +42,58 @@ fi
 echo -e "${GREEN}✓ Go backend builds successfully${NC}"
 
 # ============================================
-# STEP 2: SSH to server and prepare directories
+# STEP 2: SSH to server and prepare directories + install dependencies (AlmaLinux/RHEL)
 # ============================================
-echo -e "\n${YELLOW}[2/8] Preparing server directories...${NC}"
+echo -e "\n${YELLOW}[2/8] Preparing server directories and installing dependencies...${NC}"
 
-ssh ${SSH_HOST} << 'EOF'
-    set -euo pipefail
+ssh ${SSH_HOST} << 'SSH_EOF'
+set -e
 
-    # Create directory structure
-    mkdir -p /opt/guv/data/postgres
-    mkdir -p /opt/guv/data/whatsapp
-    mkdir -p /opt/guv/backups
-    mkdir -p /opt/guv/logs
+# Detect package manager
+if command -v dnf &> /dev/null; then
+    PKG_MGR="dnf"
+elif command -v yum &> /dev/null; then
+    PKG_MGR="yum"
+elif command -v apt-get &> /dev/null; then
+    PKG_MGR="apt-get"
+else
+    echo "ERROR: No supported package manager found"
+    exit 1
+fi
 
-    # Set permissions - Docker handles internal UIDs
-    chmod 755 /opt/guv/data/postgres
-    chmod 755 /opt/guv/data/whatsapp
+# Install git if not present
+if ! command -v git &> /dev/null; then
+    echo "Installing git via ${PKG_MGR}..."
+    ${PKG_MGR} install -y git
+fi
 
-    echo "✓ Server directories created"
-EOF
+# Install Docker if not present
+if ! command -v docker &> /dev/null; then
+    echo "Installing Docker via ${PKG_MGR}..."
+    ${PKG_MGR} install -y yum-utils
+    yum-config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+    ${PKG_MGR} install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    systemctl enable --now docker
+fi
+
+# Install Docker Compose plugin if not present
+if ! docker compose version &> /dev/null; then
+    echo "Installing Docker Compose plugin via ${PKG_MGR}..."
+    ${PKG_MGR} install -y docker-compose-plugin
+fi
+
+# Create directory structure
+mkdir -p /opt/guv/data/postgres
+mkdir -p /opt/guv/data/whatsapp
+mkdir -p /opt/guv/backups
+mkdir -p /opt/guv/logs
+
+# Set permissions - Docker handles internal UIDs
+chmod 755 /opt/guv/data/postgres
+chmod 755 /opt/guv/data/whatsapp
+
+echo "✓ Server directories created and dependencies installed"
+SSH_EOF
 
 # ============================================
 # STEP 3: Sync deployment files FROM repo TO /opt/guv/
@@ -78,83 +111,83 @@ echo -e "${GREEN}✓ Deployment files synced to ${DEPLOY_DIR}/${NC}"
 # ============================================
 echo -e "\n${YELLOW}[4/8] Setting up environment...${NC}"
 
-ssh ${SSH_HOST} << 'EOF'
-    set -euo pipefail
-    cd /opt/guv
+ssh ${SSH_HOST} << 'SSH_EOF'
+set -e
+cd /opt/guv
 
-    # Check if .env exists
-    if [ ! -f .env ]; then
-        cp .env.production.example .env
-        echo -e "${YELLOW}⚠️  Created .env from template - YOU MUST EDIT IT WITH REAL VALUES${NC}"
-        echo -e "${YELLOW}    Edit /opt/guv/.env with your production secrets${NC}"
-    else
-        echo "✓ .env already exists at /opt/guv/.env (preserved)"
-    fi
-EOF
+# Check if .env exists
+if [ ! -f .env ]; then
+    cp .env.production.example .env
+    echo -e "\033[1;33mWARNING: Created .env from template - YOU MUST EDIT IT WITH REAL VALUES\033[0m"
+    echo -e "\033[1;33mEdit /opt/guv/.env with your production secrets\033[0m"
+else
+    echo "✓ .env already exists at /opt/guv/.env (preserved)"
+fi
+SSH_EOF
 
 # ============================================
 # STEP 5: Pull latest code on server
 # ============================================
 echo -e "\n${YELLOW}[5/8] Pulling latest code on server...${NC}"
 
-ssh ${SSH_HOST} << EOF
-    set -euo pipefail
-    cd ${DEPLOY_DIR}
+ssh ${SSH_HOST} << SSH_EOF
+set -e
+cd ${DEPLOY_DIR}
 
-    if [ -d "bus-booking-platform/.git" ]; then
-        cd bus-booking-platform
-        git fetch origin
-        git checkout main
-        git pull origin main
-    else
-        git clone -b main https://github.com/chrisayale/-bus-booking-platform.git bus-booking-platform
-        cd bus-booking-platform
-    fi
+if [ -d "bus-booking-platform/.git" ]; then
+    cd bus-booking-platform
+    git fetch origin
+    git checkout main
+    git pull origin main
+else
+    git clone -b main https://github.com/chrisayale/-bus-booking-platform.git bus-booking-platform
+    cd bus-booking-platform
+fi
 
-    echo "✓ Code updated at ${REPO_DIR}"
-EOF
+echo "✓ Code updated at ${REPO_DIR}"
+SSH_EOF
 
 # ============================================
 # STEP 6: Copy config FROM /opt/guv/ TO repo (for docker compose)
 # ============================================
 echo -e "\n${YELLOW}[6/8] Linking config files to project...${NC}"
 
-ssh ${SSH_HOST} << 'EOF'
-    set -euo pipefail
-    cd /opt/guv/bus-booking-platform/BE-bus-booking-platform
+ssh ${SSH_HOST} << 'SSH_EOF'
+set -e
+cd /opt/guv/bus-booking-platform/BE-bus-booking-platform
 
-    # Copy docker-compose.prod.yml and Caddyfile from /opt/guv/ to project
-    # These are the runtime configs that docker compose reads
-    cp /opt/guv/docker-compose.prod.yml .
-    cp /opt/guv/Caddyfile .
+# Copy docker-compose.prod.yml and Caddyfile from /opt/guv/ to project
+# These are the runtime configs that docker compose reads
+cp /opt/guv/docker-compose.prod.yml .
+cp /opt/guv/Caddyfile .
 
-    # CRITICAL: Use /opt/guv/.env as source of truth
-    # This does NOT overwrite /opt/guv/.env - it copies TO the project for docker compose
-    cp /opt/guv/.env .
+# CRITICAL: Use /opt/guv/.env as source of truth
+# This does NOT overwrite /opt/guv/.env - it copies TO the project for docker compose
+cp /opt/guv/.env .
 
-    echo "✓ Config files linked (using /opt/guv/.env as source)"
-EOF
+echo "✓ Config files linked (using /opt/guv/.env as source)"
+SSH_EOF
 
 # ============================================
 # STEP 7: Build and start services
 # ============================================
 echo -e "\n${YELLOW}[7/8] Building and starting services...${NC}"
 
-ssh ${SSH_HOST} << 'EOF'
-    set -euo pipefail
-    cd /opt/guv/bus-booking-platform/BE-bus-booking-platform
+ssh ${SSH_HOST} << 'SSH_EOF'
+set -e
+cd /opt/guv/bus-booking-platform/BE-bus-booking-platform
 
-    # Pull base images
-    docker compose -f docker-compose.prod.yml pull
+# Pull base images
+docker compose -f docker-compose.prod.yml pull
 
-    # Build services
-    docker compose -f docker-compose.prod.yml build --no-cache
+# Build services
+docker compose -f docker-compose.prod.yml build --no-cache
 
-    # Start services
-    docker compose -f docker-compose.prod.yml up -d
+# Start services
+docker compose -f docker-compose.prod.yml up -d
 
-    echo "✓ Services started"
-EOF
+echo "✓ Services started"
+SSH_EOF
 
 # ============================================
 # STEP 8: Wait for services and verify
@@ -163,33 +196,33 @@ echo -e "\n${YELLOW}[8/8] Waiting for services to be healthy...${NC}"
 
 sleep 15
 
-ssh ${SSH_HOST} << 'EOF'
-    set -euo pipefail
-    cd /opt/guv/bus-booking-platform/BE-bus-booking-platform
+ssh ${SSH_HOST} << 'SSH_EOF'
+set -e
+cd /opt/guv/bus-booking-platform/BE-bus-booking-platform
 
-    # Check service status
-    docker compose -f docker-compose.prod.yml ps
+# Check service status
+docker compose -f docker-compose.prod.yml ps
 
-    # Wait for Caddy to get certificates
-    echo "Waiting for Caddy to provision certificates..."
-    for i in {1..30}; do
-        if docker compose -f docker-compose.prod.yml logs caddy 2>&1 | grep -q "certificate obtained successfully"; then
-            echo "✓ Certificates obtained"
-            break
-        fi
-        sleep 2
-    done
+# Wait for Caddy to get certificates
+echo "Waiting for Caddy to provision certificates..."
+for i in {1..30}; do
+    if docker compose -f docker-compose.prod.yml logs caddy 2>&1 | grep -q "certificate obtained successfully"; then
+        echo "✓ Certificates obtained"
+        break
+    fi
+    sleep 2
+done
 
-    # Check API health
-    echo "Checking API health..."
-    for i in {1..20}; do
-        if curl -sf http://localhost:8080/health > /dev/null 2>&1; then
-            echo "✓ API is healthy"
-            break
-        fi
-        sleep 2
-    done
-EOF
+# Check API health
+echo "Checking API health..."
+for i in {1..20}; do
+    if curl -sf http://localhost:8080/health > /dev/null 2>&1; then
+        echo "✓ API is healthy"
+        break
+    fi
+    sleep 2
+done
+SSH_EOF
 
 # ============================================
 # STEP 9: Verify HTTPS endpoints
