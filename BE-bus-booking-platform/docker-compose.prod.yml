@@ -1,0 +1,74 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    networks:
+      - guv-network
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: bus_booking
+    volumes:
+      - /opt/guv/data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - guv-network
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      PORT: "8080"
+      DATABASE_URL: "postgres://postgres:${POSTGRES_PASSWORD}@db:5432/bus_booking?sslmode=disable"
+      JWT_SECRET: ${JWT_SECRET}
+      ENVIRONMENT: "production"
+      # WhatsApp session persistence
+      WHATSAPP_STORE_PATH: "/opt/guv/data/whatsapp"
+    volumes:
+      - /opt/guv/data/whatsapp:/opt/guv/data/whatsapp
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - guv-network
+
+  frontend:
+    build:
+      context: ../FE-bus-booking-platform
+      dockerfile: Dockerfile
+      target: production
+      args:
+        VITE_API_URL: "https://guv.ai.kivugreen.cd"
+    depends_on:
+      - api
+    restart: unless-stopped
+    networks:
+      - guv-network
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  guv-network:
+    driver: bridge

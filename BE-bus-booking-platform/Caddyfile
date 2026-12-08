@@ -1,0 +1,66 @@
+# Production Caddyfile for GUV Bus Booking Platform
+# Domains: guv.kivugreen.cd (frontend) and guv.ai.kivugreen.cd (backend/API/WhatsApp)
+
+{
+    email admin@kivugreen.cd
+    # Let's Encrypt staging for testing, remove for production
+    # acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
+}
+
+# Frontend - guv.kivugreen.cd
+guv.kivugreen.cd {
+    encode zstd gzip
+    header {
+        # Security headers
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://guv.ai.kivugreen.cd wss://guv.ai.kivugreen.cd;"
+    }
+    root * /usr/share/nginx/html
+    try_files {path} /index.html
+}
+
+# Backend API - guv.ai.kivugreen.cd
+guv.ai.kivugreen.cd {
+    encode zstd gzip
+    header {
+        # Security headers
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Content-Security-Policy "default-src 'none'; frame-ancestors 'none';"
+    }
+
+    # Health check endpoint (no auth)
+    @health path /health /api/health
+    handle @health {
+        reverse_proxy api:8080
+    }
+
+    # WhatsApp QR code and webhook endpoints
+    @whatsapp path /api/whatsapp/* /api/payments/flexpay/*
+    handle @whatsapp {
+        reverse_proxy api:8080
+    }
+
+    # API endpoints
+    @api path /api/*
+    handle @api {
+        reverse_proxy api:8080
+    }
+
+    # Default - deny all other paths
+    respond "Not Found" 404
+}
+
+# Redirect www to non-www
+www.guv.kivugreen.cd {
+    redir https://guv.kivugreen.cd{uri} permanent
+}
+
+www.guv.ai.kivugreen.cd {
+    redir https://guv.ai.kivugreen.cd{uri} permanent
+}
