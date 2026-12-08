@@ -65,11 +65,15 @@ restore() {
 
     echo -e "${YELLOW}Restoring from backup ${date_str}...${NC}"
     echo -e "${RED}⚠️  THIS WILL OVERWRITE CURRENT DATA!${NC}"
-    read -p "Continue? (yes/no): " confirm
-    if [ "$confirm" != "yes" ]; then
+    read -p "Type 'RESTORE' to confirm: " confirm
+    if [ "$confirm" != "RESTORE" ]; then
         echo "Aborted."
         exit 1
     fi
+
+    # Pre-restore safety backup
+    echo -e "${YELLOW}Creating safety backup before restore...${NC}"
+    backup
 
     ssh ${SERVER_USER}@${SERVER_IP} << EOF
         set -euo pipefail
@@ -87,7 +91,8 @@ restore() {
         rm -rf /opt/guv/data/whatsapp/*
         tar -xzf ${BACKUP_DIR}/whatsapp_${date_str}.tar.gz -C /opt/guv/data/whatsapp
 
-        # Restore .env
+        # Restore .env (with confirmation)
+        echo -e "${YELLOW}Restoring .env from backup...${NC}"
         cp ${BACKUP_DIR}/env_${date_str}.bak /opt/guv/bus-booking-platform/BE-bus-booking-platform/.env
 
         # Restart services

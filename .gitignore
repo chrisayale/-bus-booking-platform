@@ -16,7 +16,12 @@ Thumbs.db
 # Environment
 .env
 .env.local
+.env.production
 nul
+
+# Test files (may contain secrets)
+test.json
+*.test.json
 
 # Local Claude Code worktrees
 .claude/

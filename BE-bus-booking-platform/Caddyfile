@@ -40,9 +40,20 @@ guv.ai.kivugreen.cd {
         reverse_proxy api:8080
     }
 
-    # WhatsApp QR code and webhook endpoints
-    @whatsapp path /api/whatsapp/* /api/payments/flexpay/*
-    handle @whatsapp {
+    # WhatsApp QR code - PROTECTED by token (set QR_TOKEN in .env)
+    @whatsapp_qr path /api/whatsapp/qr
+    handle @whatsapp_qr {
+        @has_token header X-QR-Token {env.QR_TOKEN}
+        handle @has_token {
+            header_down X-QR-Token
+            reverse_proxy api:8080
+        }
+        respond "Unauthorized" 401
+    }
+
+    # WhatsApp webhooks (callbacks from FlexPay/WhatsApp) - NO AUTH needed
+    @whatsapp_webhook path /api/payments/flexpay/* /api/whatsapp/webhook*
+    handle @whatsapp_webhook {
         reverse_proxy api:8080
     }
 

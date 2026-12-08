@@ -18,7 +18,7 @@ NC='\033[0m' # No Color
 SERVER_IP="95.216.18.142"
 SERVER_USER="root"
 DEPLOY_DIR="/opt/guv"
-REPO_URL="https://github.com/your-org/bus-booking-platform.git"  # CHANGE THIS
+REPO_URL="https://github.com/chrisayale/-bus-booking-platform.git"
 BRANCH="main"
 
 echo -e "${BLUE}============================================${NC}"
@@ -55,9 +55,10 @@ ssh ${SERVER_USER}@${SERVER_IP} << 'EOF'
     mkdir -p /opt/guv/backups
     mkdir -p /opt/guv/logs
 
-    # Set permissions
-    chmod 750 /opt/guv/data/postgres
-    chmod 750 /opt/guv/data/whatsapp
+    # Set ownership for PostgreSQL (UID 999) and WhatsApp (UID 1000/root)
+    # Docker will handle permissions inside containers, but set base dirs readable
+    chmod 755 /opt/guv/data/postgres
+    chmod 755 /opt/guv/data/whatsapp
 
     echo "✓ Server directories created"
 EOF
