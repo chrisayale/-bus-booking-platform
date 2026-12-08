@@ -1,8 +1,9 @@
 #!/bin/bash
 # ============================================
 # GUV Bus Booking Platform - Production Deployment Script
-# Server: 95.216.18.142
+# Server: guv-prod (95.216.18.142)
 # Domains: guv.kivugreen.cd (frontend), guv.ai.kivugreen.cd (backend/API/WhatsApp)
+# Config: /opt/guv/.env (source of truth, NEVER overwritten)
 # ============================================
 
 set -euo pipefail
@@ -14,16 +15,15 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-# Configuration
-SERVER_IP="95.216.18.142"
-SERVER_USER="root"
+# Configuration - Use SSH alias from ~/.ssh/config
+SSH_HOST="guv-prod"
 DEPLOY_DIR="/opt/guv"
-REPO_URL="https://github.com/chrisayale/-bus-booking-platform.git"
-BRANCH="main"
+REPO_DIR="${DEPLOY_DIR}/bus-booking-platform"
+BE_DIR="${REPO_DIR}/BE-bus-booking-platform"
 
 echo -e "${BLUE}============================================${NC}"
 echo -e "${BLUE}  GUV Production Deployment${NC}"
-echo -e "${BLUE}  Server: ${SERVER_IP}${NC}"
+echo -e "${BLUE}  Server: ${SSH_HOST} (${DEPLOY_DIR})${NC}"
 echo -e "${BLUE}============================================${NC}"
 
 # ============================================
@@ -42,11 +42,11 @@ fi
 echo -e "${GREEN}✓ Go backend builds successfully${NC}"
 
 # ============================================
-# STEP 2: SSH to server and prepare
+# STEP 2: SSH to server and prepare directories
 # ============================================
 echo -e "\n${YELLOW}[2/8] Preparing server directories...${NC}"
 
-ssh ${SERVER_USER}@${SERVER_IP} << 'EOF'
+ssh ${SSH_HOST} << 'EOF'
     set -euo pipefail
 
     # Create directory structure
@@ -55,8 +55,7 @@ ssh ${SERVER_USER}@${SERVER_IP} << 'EOF'
     mkdir -p /opt/guv/backups
     mkdir -p /opt/guv/logs
 
-    # Set ownership for PostgreSQL (UID 999) and WhatsApp (UID 1000/root)
-    # Docker will handle permissions inside containers, but set base dirs readable
+    # Set permissions - Docker handles internal UIDs
     chmod 755 /opt/guv/data/postgres
     chmod 755 /opt/guv/data/whatsapp
 
@@ -64,21 +63,22 @@ ssh ${SERVER_USER}@${SERVER_IP} << 'EOF'
 EOF
 
 # ============================================
-# STEP 3: Copy deployment files to server
+# STEP 3: Sync deployment files FROM repo TO /opt/guv/
 # ============================================
-echo -e "\n${YELLOW}[3/8] Copying deployment files to server...${NC}"
+echo -e "\n${YELLOW}[3/8] Syncing deployment files to server...${NC}"
 
+# Copy from local repo to server /opt/guv/ (NOT the other way around)
 scp docker-compose.prod.yml Caddyfile .env.production.example \
-    ${SERVER_USER}@${SERVER_IP}:${DEPLOY_DIR}/
+    ${SSH_HOST}:${DEPLOY_DIR}/
 
-echo -e "${GREEN}✓ Files copied${NC}"
+echo -e "${GREEN}✓ Deployment files synced to ${DEPLOY_DIR}/${NC}"
 
 # ============================================
-# STEP 4: Setup .env on server
+# STEP 4: Setup .env on server (NEVER overwrite existing)
 # ============================================
 echo -e "\n${YELLOW}[4/8] Setting up environment...${NC}"
 
-ssh ${SERVER_USER}@${SERVER_IP} << 'EOF'
+ssh ${SSH_HOST} << 'EOF'
     set -euo pipefail
     cd /opt/guv
 
@@ -88,7 +88,7 @@ ssh ${SERVER_USER}@${SERVER_IP} << 'EOF'
         echo -e "${YELLOW}⚠️  Created .env from template - YOU MUST EDIT IT WITH REAL VALUES${NC}"
         echo -e "${YELLOW}    Edit /opt/guv/.env with your production secrets${NC}"
     else
-        echo "✓ .env already exists"
+        echo "✓ .env already exists at /opt/guv/.env (preserved)"
     fi
 EOF
 
@@ -97,34 +97,50 @@ EOF
 # ============================================
 echo -e "\n${YELLOW}[5/8] Pulling latest code on server...${NC}"
 
-ssh ${SERVER_USER}@${SERVER_IP} << EOF
+ssh ${SSH_HOST} << EOF
     set -euo pipefail
-    cd /opt/guv
+    cd ${DEPLOY_DIR}
 
     if [ -d "bus-booking-platform/.git" ]; then
         cd bus-booking-platform
         git fetch origin
-        git checkout ${BRANCH}
-        git pull origin ${BRANCH}
+        git checkout main
+        git pull origin main
     else
-        git clone -b ${BRANCH} ${REPO_URL} bus-booking-platform
+        git clone -b main https://github.com/chrisayale/-bus-booking-platform.git bus-booking-platform
         cd bus-booking-platform
     fi
 
-    # Copy docker-compose and Caddyfile to project root
-    cp /opt/guv/docker-compose.prod.yml /opt/guv/bus-booking-platform/BE-bus-booking-platform/
-    cp /opt/guv/Caddyfile /opt/guv/bus-booking-platform/BE-bus-booking-platform/
-    cp /opt/guv/.env /opt/guv/bus-booking-platform/BE-bus-booking-platform/
-
-    echo "✓ Code updated"
+    echo "✓ Code updated at ${REPO_DIR}"
 EOF
 
 # ============================================
-# STEP 6: Build and start services
+# STEP 6: Copy config FROM /opt/guv/ TO repo (for docker compose)
 # ============================================
-echo -e "\n${YELLOW}[6/8] Building and starting services...${NC}"
+echo -e "\n${YELLOW}[6/8] Linking config files to project...${NC}"
 
-ssh ${SERVER_USER}@${SERVER_IP} << 'EOF'
+ssh ${SSH_HOST} << 'EOF'
+    set -euo pipefail
+    cd /opt/guv/bus-booking-platform/BE-bus-booking-platform
+
+    # Copy docker-compose.prod.yml and Caddyfile from /opt/guv/ to project
+    # These are the runtime configs that docker compose reads
+    cp /opt/guv/docker-compose.prod.yml .
+    cp /opt/guv/Caddyfile .
+
+    # CRITICAL: Use /opt/guv/.env as source of truth
+    # This does NOT overwrite /opt/guv/.env - it copies TO the project for docker compose
+    cp /opt/guv/.env .
+
+    echo "✓ Config files linked (using /opt/guv/.env as source)"
+EOF
+
+# ============================================
+# STEP 7: Build and start services
+# ============================================
+echo -e "\n${YELLOW}[7/8] Building and starting services...${NC}"
+
+ssh ${SSH_HOST} << 'EOF'
     set -euo pipefail
     cd /opt/guv/bus-booking-platform/BE-bus-booking-platform
 
@@ -141,13 +157,13 @@ ssh ${SERVER_USER}@${SERVER_IP} << 'EOF'
 EOF
 
 # ============================================
-# STEP 7: Wait for services and verify
+# STEP 8: Wait for services and verify
 # ============================================
-echo -e "\n${YELLOW}[7/8] Waiting for services to be healthy...${NC}"
+echo -e "\n${YELLOW}[8/8] Waiting for services to be healthy...${NC}"
 
 sleep 15
 
-ssh ${SERVER_USER}@${SERVER_IP} << 'EOF'
+ssh ${SSH_HOST} << 'EOF'
     set -euo pipefail
     cd /opt/guv/bus-booking-platform/BE-bus-booking-platform
 
@@ -176,9 +192,9 @@ ssh ${SERVER_USER}@${SERVER_IP} << 'EOF'
 EOF
 
 # ============================================
-# STEP 8: Verify HTTPS endpoints
+# STEP 9: Verify HTTPS endpoints
 # ============================================
-echo -e "\n${YELLOW}[8/8] Verifying HTTPS endpoints...${NC}"
+echo -e "\n${YELLOW}[9/9] Verifying HTTPS endpoints...${NC}"
 
 # Test frontend
 echo "Testing frontend (guv.kivugreen.cd)..."
@@ -196,25 +212,32 @@ else
     echo -e "${RED}❌ Backend API not accessible${NC}"
 fi
 
-# Test WhatsApp QR endpoint
+# Test WhatsApp QR endpoint (requires QR_TOKEN)
 echo "Testing WhatsApp QR endpoint..."
-if curl -sf https://guv.ai.kivugreen.cd/api/whatsapp/qr | grep -q "qr_code"; then
-    echo -e "${GREEN}✓ WhatsApp QR endpoint working${NC}"
+QR_TOKEN=$(ssh ${SSH_HOST} "grep '^QR_TOKEN=' /opt/guv/.env | cut -d'=' -f2-")
+if [ -n "$QR_TOKEN" ] && [ "$QR_TOKEN" != "CHANGE_ME_GENERATE_WITH_OPENSSL_RAND_HEX_32" ]; then
+    if curl -sf -H "X-QR-Token: ${QR_TOKEN}" https://guv.ai.kivugreen.cd/api/whatsapp/qr | grep -q "qr_code"; then
+        echo -e "${GREEN}✓ WhatsApp QR endpoint working (with token)${NC}"
+    else
+        echo -e "${YELLOW}⚠️  WhatsApp QR endpoint returned unexpected response${NC}"
+    fi
 else
-    echo -e "${YELLOW}⚠️  WhatsApp QR endpoint may need WhatsApp connection${NC}"
+    echo -e "${YELLOW}⚠️  QR_TOKEN not configured in /opt/guv/.env - skipping QR test${NC}"
 fi
 
 echo -e "\n${BLUE}============================================${NC}"
 echo -e "${GREEN}  Deployment Complete!${NC}"
 echo -e "${BLUE}============================================${NC}"
-echo -e "\n${YELLOW}Next steps:${NC}"
+echo -e "\n${YELLOW}Config location:${NC} /opt/guv/.env (source of truth)"
+echo -e "${YELLOW}Project location:${NC} /opt/guv/bus-booking-platform"
+echo -e "\n${YELLOW}Next steps if first deploy:${NC}"
 echo "1. Edit /opt/guv/.env on the server with real production values"
-echo "2. Ensure DNS A records point to ${SERVER_IP}:"
-echo "   - guv.kivugreen.cd → ${SERVER_IP}"
-echo "   - guv.ai.kivugreen.cd → ${SERVER_IP}"
-echo "3. Check logs: ssh ${SERVER_USER}@${SERVER_IP} 'cd /opt/guv/bus-booking-platform/BE-bus-booking-platform && docker compose -f docker-compose.prod.yml logs -f'"
+echo "2. Ensure DNS A records point to 95.216.18.142:"
+echo "   - guv.kivugreen.cd → 95.216.18.142"
+echo "   - guv.ai.kivugreen.cd → 95.216.18.142"
+echo "3. Check logs: ssh guv-prod 'cd /opt/guv/bus-booking-platform/BE-bus-booking-platform && docker compose -f docker-compose.prod.yml logs -f'"
 echo "4. Monitor Caddy certificates: docker compose -f docker-compose.prod.yml logs caddy"
 echo ""
 echo -e "${GREEN}Frontend:${NC} https://guv.kivugreen.cd"
 echo -e "${GREEN}Backend API:${NC} https://guv.ai.kivugreen.cd"
-echo -e "${GREEN}WhatsApp QR:${NC} https://guv.ai.kivugreen.cd/api/whatsapp/qr"
+echo -e "${GREEN}WhatsApp QR:${NC} https://guv.ai.kivugreen.cd/api/whatsapp/qr (requires X-QR-Token)"
