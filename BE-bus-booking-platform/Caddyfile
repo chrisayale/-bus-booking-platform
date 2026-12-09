@@ -45,7 +45,7 @@ guv_ai.kivugreen.cd {
     handle @whatsapp_qr {
         @has_token header X-QR-Token {env.QR_TOKEN}
         handle @has_token {
-            header_down X-QR-Token
+            header -X-QR-Token
             reverse_proxy api:8080
         }
         respond "Unauthorized" 401
