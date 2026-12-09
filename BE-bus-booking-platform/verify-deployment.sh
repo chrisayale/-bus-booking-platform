@@ -27,7 +27,7 @@ EOF
 # 2. Check Caddy certificates
 echo -e "\n2. Checking Caddy certificates..."
 ssh ${SSH_HOST} << 'EOF'
-    docker logs guv-caddy-1 2>&1 | tail -20
+    docker logs be-bus-booking-platform-caddy-1 2>&1 | tail -20
 EOF
 
 # 3. Test HTTPS endpoints
@@ -36,27 +36,27 @@ echo -e "\n3. Testing HTTPS endpoints..."
 echo "Frontend (guv.kivugreen.cd):"
 curl -sI https://guv.kivugreen.cd | head -1
 
-echo "Backend Health (guv_ai.kivugreen.cd/health):"
-curl -sI https://guv_ai.kivugreen.cd/health | head -1
+echo "Backend Health (guv-ai.kivugreen.cd/health):"
+curl -sI https://guv-ai.kivugreen.cd/health | head -1
 
 # Test WhatsApp QR with token from server's .env
-echo "WhatsApp QR (guv_ai.kivugreen.cd/api/whatsapp/qr):"
+echo "WhatsApp QR (guv-ai.kivugreen.cd/api/whatsapp/qr):"
 QR_TOKEN=$(ssh ${SSH_HOST} "grep '^QR_TOKEN=' /opt/guv/.env | cut -d'=' -f2-")
 if [ -n "$QR_TOKEN" ] && [ "$QR_TOKEN" != "CHANGE_ME_GENERATE_WITH_OPENSSL_RAND_HEX_32" ]; then
-    curl -s -H "X-QR-Token: ${QR_TOKEN}" https://guv_ai.kivugreen.cd/api/whatsapp/qr | head -5
+    curl -s -H "X-QR-Token: ${QR_TOKEN}" https://guv-ai.kivugreen.cd/api/whatsapp/qr | head -5
 else
     echo "QR_TOKEN not configured - skipping authenticated test"
-    curl -s https://guv_ai.kivugreen.cd/api/whatsapp/qr | head -5
+    curl -s https://guv-ai.kivugreen.cd/api/whatsapp/qr | head -5
 fi
 
 # 4. Check API endpoints
 echo -e "\n4. Testing API endpoints..."
-curl -s https://guv_ai.kivugreen.cd/api/trips/search?origin=Goma&destination=Bukavu&date=2026-12-08 | head -3
+curl -s https://guv-ai.kivugreen.cd/api/trips/search?origin=Goma&destination=Bukavu&date=2026-12-08 | head -3
 
 # 5. Check database
 echo -e "\n5. Checking database..."
 ssh ${SSH_HOST} << 'EOF'
-    docker exec guv-db-1 psql -U postgres -d bus_booking -c "SELECT count(*) as users FROM users; SELECT count(*) as orgs FROM organizations; SELECT count(*) as journeys FROM journeys;"
+    docker exec be-bus-booking-platform-db-1 psql -U postgres -d bus_booking -c "SELECT count(*) as users FROM users; SELECT count(*) as orgs FROM organizations; SELECT count(*) as journeys FROM journeys;"
 EOF
 
 # 6. Check WhatsApp session

@@ -1,5 +1,5 @@
 # Production Caddyfile for GUV Bus Booking Platform
-# Domains: guv.kivugreen.cd (frontend) and guv_ai.kivugreen.cd (backend/API/WhatsApp)
+# Domains: guv.kivugreen.cd (frontend) and guv-ai.kivugreen.cd (backend/API/WhatsApp)
 
 {
     email admin@kivugreen.cd
@@ -16,14 +16,14 @@ guv.kivugreen.cd {
         X-Content-Type-Options "nosniff"
         X-Frame-Options "DENY"
         Referrer-Policy "strict-origin-when-cross-origin"
-        Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://guv_ai.kivugreen.cd wss://guv_ai.kivugreen.cd;"
+        Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://guv-ai.kivugreen.cd wss://guv-ai.kivugreen.cd;"
     }
     root * /usr/share/nginx/html
     try_files {path} /index.html
 }
 
-# Backend API - guv_ai.kivugreen.cd
-guv_ai.kivugreen.cd {
+# Backend API - guv-ai.kivugreen.cd
+guv-ai.kivugreen.cd {
     encode zstd gzip
     header {
         # Security headers
@@ -72,6 +72,6 @@ www.guv.kivugreen.cd {
     redir https://guv.kivugreen.cd{uri} permanent
 }
 
-www.guv_ai.kivugreen.cd {
-    redir https://guv_ai.kivugreen.cd{uri} permanent
+www.guv-ai.kivugreen.cd {
+    redir https://guv-ai.kivugreen.cd{uri} permanent
 }
