@@ -73,7 +73,7 @@ func (h *B2BHandler) CreateBus(c *gin.Context) {
 
 func (h *B2BHandler) ListBuses(c *gin.Context) {
 	orgID := c.GetString("org_id")
-	var buses []models.Bus
+	buses := []models.Bus{}
 	err := h.DB.Select(&buses, `SELECT * FROM buses WHERE organization_id = $1 ORDER BY created_at DESC`, orgID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list buses"})
@@ -195,7 +195,7 @@ func (h *B2BHandler) CreateRoute(c *gin.Context) {
 
 func (h *B2BHandler) ListRoutes(c *gin.Context) {
 	orgID := c.GetString("org_id")
-	var routes []models.Route
+	routes := []models.Route{}
 	err := h.DB.Select(&routes, `SELECT * FROM routes WHERE organization_id = $1 ORDER BY created_at DESC`, orgID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list routes"})
@@ -204,7 +204,7 @@ func (h *B2BHandler) ListRoutes(c *gin.Context) {
 
 	// Fetch stops for each route
 	for i := range routes {
-		var stops []models.Stop
+		stops := []models.Stop{}
 		h.DB.Select(&stops, `SELECT * FROM route_stops WHERE route_id = $1 ORDER BY stop_order`, routes[i].ID)
 		routes[i].Stops = stops
 	}
@@ -221,7 +221,7 @@ func (h *B2BHandler) GetRoute(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "route not found"})
 		return
 	}
-	var stops []models.Stop
+	stops := []models.Stop{}
 	h.DB.Select(&stops, `SELECT * FROM route_stops WHERE route_id = $1 ORDER BY stop_order`, route.ID)
 	route.Stops = stops
 	c.JSON(http.StatusOK, route)
@@ -284,7 +284,7 @@ func (h *B2BHandler) CreateJourney(c *gin.Context) {
 
 func (h *B2BHandler) ListJourneys(c *gin.Context) {
 	orgID := c.GetString("org_id")
-	var journeys []models.Journey
+	journeys := []models.Journey{}
 	err := h.DB.Select(&journeys, `
 		SELECT id, organization_id, route_id, bus_id,
 			departure_date::text, departure_time::text,
@@ -459,7 +459,7 @@ func (h *B2BHandler) CreateAdminUser(c *gin.Context) {
 func (h *B2BHandler) ListAdminUsers(c *gin.Context) {
 	orgID := c.GetString("org_id")
 
-	var users []models.User
+	users := []models.User{}
 	err := h.DB.Select(&users, `
 		SELECT id, email, full_name, phone, role, organization_id, is_verified, created_at, updated_at
 		FROM users WHERE organization_id = $1 AND role = 'owner'
@@ -475,7 +475,7 @@ func (h *B2BHandler) ListAdminUsers(c *gin.Context) {
 // ======================== PLATFORM ADMIN ========================
 
 func (h *B2BHandler) ListPendingOwners(c *gin.Context) {
-	var users []models.User
+	users := []models.User{}
 	err := h.DB.Select(&users, `
 		SELECT id, email, full_name, phone, role, organization_id, is_verified, approval_status, created_at, updated_at
 		FROM users WHERE role = 'owner' AND approval_status = 'pending'
@@ -524,7 +524,7 @@ func (h *B2BHandler) RejectOwner(c *gin.Context) {
 }
 
 func (h *B2BHandler) ListAgencies(c *gin.Context) {
-	var orgs []models.Organization
+	orgs := []models.Organization{}
 	err := h.DB.Select(&orgs, `SELECT id, name, email, phone, logo_url, is_active, created_at, updated_at FROM organizations ORDER BY created_at DESC`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list agencies"})

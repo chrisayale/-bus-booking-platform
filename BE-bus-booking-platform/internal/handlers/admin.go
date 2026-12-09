@@ -101,7 +101,7 @@ func (h *AdminHandler) GetUsers(c *gin.Context) {
 	role := c.Query("role")
 	organizationID := c.Query("organization_id")
 
-	var users []models.User
+	users := []models.User{}
 	var err error
 
 	query := `
@@ -148,7 +148,7 @@ func (h *AdminHandler) GetUsers(c *gin.Context) {
 
 	// For each user, fetch their organizations via the join table
 	for i := range users {
-		var orgs []models.Organization
+		orgs := []models.Organization{}
 		if err := h.DB.Select(&orgs, `
 			SELECT o.id, o.name, o.email, o.phone, o.logo_url, o.is_active, o.created_at, o.updated_at
 			FROM organizations o
@@ -276,7 +276,7 @@ func (h *AdminHandler) CreateUser(c *gin.Context) {
 	}
 
 	// Fetch the created user with organizations
-	var orgs []models.Organization
+	orgs := []models.Organization{}
 	h.DB.Select(&orgs, `
 		SELECT o.id, o.name, o.email, o.phone, o.logo_url, o.is_active, o.created_at, o.updated_at
 		FROM organizations o
@@ -330,7 +330,7 @@ func (h *AdminHandler) GetUserById(c *gin.Context) {
 	}
 
 	// Fetch organizations
-	var orgs []models.Organization
+	orgs := []models.Organization{}
 	h.DB.Select(&orgs, `
 		SELECT o.id, o.name, o.email, o.phone, o.logo_url, o.is_active, o.created_at, o.updated_at
 		FROM organizations o

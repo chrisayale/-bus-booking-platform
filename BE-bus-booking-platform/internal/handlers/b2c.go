@@ -224,7 +224,7 @@ func (h *B2CHandler) SearchTrips(c *gin.Context) {
 		return
 	}
 
-	var journeys []models.Journey
+	journeys := []models.Journey{}
 	err := h.DB.Select(&journeys, `
 		SELECT j.id, j.organization_id, j.route_id, j.bus_id,
 			j.departure_date::text, j.departure_time::text,
@@ -530,7 +530,7 @@ func (h *B2CHandler) DeleteBooking(c *gin.Context) {
 
 func (h *B2CHandler) GetUserBookings(c *gin.Context) {
 	userID := c.GetString("user_id")
-	var bookings []models.Booking
+	bookings := []models.Booking{}
 	err := h.DB.Select(&bookings, `
 		SELECT * FROM bookings WHERE user_id=$1 ORDER BY created_at DESC`, userID)
 	if err != nil {
@@ -539,7 +539,7 @@ func (h *B2CHandler) GetUserBookings(c *gin.Context) {
 	}
 
 	for i := range bookings {
-		var tickets []models.Ticket
+		tickets := []models.Ticket{}
 		h.DB.Select(&tickets, `
 			SELECT t.* FROM tickets t
 			WHERE t.booking_id=$1`, bookings[i].ID)
