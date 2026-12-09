@@ -18,8 +18,7 @@ guv.kivugreen.cd {
         Referrer-Policy "strict-origin-when-cross-origin"
         Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://guv-api.kivugreen.cd wss://guv-api.kivugreen.cd;"
     }
-    root * /usr/share/nginx/html
-    try_files {path} /index.html
+    reverse_proxy frontend:80
 }
 
 # Backend API - guv-api.kivugreen.cd
