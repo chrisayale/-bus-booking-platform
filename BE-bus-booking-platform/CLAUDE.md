@@ -141,5 +141,5 @@ go build ./...
 
 ### Domains
 - **Frontend**: https://guv.kivugreen.cd
-- **Backend/API/WhatsApp**: https://guv.ai.kivugreen.cd
-- **WhatsApp QR**: https://guv.ai.kivugreen.cd/api/whatsapp/qr (requires X-QR-Token)
+- **Backend/API/WhatsApp**: https://guv_ai.kivugreen.cd
+- **WhatsApp QR**: https://guv_ai.kivugreen.cd/api/whatsapp/qr (requires X-QR-Token)

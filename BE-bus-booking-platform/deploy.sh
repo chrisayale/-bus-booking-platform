@@ -2,7 +2,7 @@
 # ============================================
 # GUV Bus Booking Platform - Production Deployment Script
 # Server: guv-prod (95.216.18.142)
-# Domains: guv.kivugreen.cd (frontend), guv.ai.kivugreen.cd (backend/API/WhatsApp)
+# Domains: guv.kivugreen.cd (frontend), guv_ai.kivugreen.cd (backend/API/WhatsApp)
 # Config: /opt/guv/.env (source of truth, NEVER overwritten)
 # ============================================
 
@@ -238,8 +238,8 @@ else
 fi
 
 # Test backend API
-echo "Testing backend API (guv.ai.kivugreen.cd)..."
-if curl -sf -I https://guv.ai.kivugreen.cd/health | grep -q "200 OK"; then
+echo "Testing backend API (guv_ai.kivugreen.cd)..."
+if curl -sf -I https://guv_ai.kivugreen.cd/health | grep -q "200 OK"; then
     echo -e "${GREEN}✓ Backend API accessible via HTTPS${NC}"
 else
     echo -e "${RED}❌ Backend API not accessible${NC}"
@@ -249,7 +249,7 @@ fi
 echo "Testing WhatsApp QR endpoint..."
 QR_TOKEN=$(ssh ${SSH_HOST} "grep '^QR_TOKEN=' /opt/guv/.env | cut -d'=' -f2-")
 if [ -n "$QR_TOKEN" ] && [ "$QR_TOKEN" != "CHANGE_ME_GENERATE_WITH_OPENSSL_RAND_HEX_32" ]; then
-    if curl -sf -H "X-QR-Token: ${QR_TOKEN}" https://guv.ai.kivugreen.cd/api/whatsapp/qr | grep -q "qr_code"; then
+    if curl -sf -H "X-QR-Token: ${QR_TOKEN}" https://guv_ai.kivugreen.cd/api/whatsapp/qr | grep -q "qr_code"; then
         echo -e "${GREEN}✓ WhatsApp QR endpoint working (with token)${NC}"
     else
         echo -e "${YELLOW}⚠️  WhatsApp QR endpoint returned unexpected response${NC}"
@@ -267,10 +267,10 @@ echo -e "\n${YELLOW}Next steps if first deploy:${NC}"
 echo "1. Edit /opt/guv/.env on the server with real production values"
 echo "2. Ensure DNS A records point to 95.216.18.142:"
 echo "   - guv.kivugreen.cd → 95.216.18.142"
-echo "   - guv.ai.kivugreen.cd → 95.216.18.142"
+echo "   - guv_ai.kivugreen.cd → 95.216.18.142"
 echo "3. Check logs: ssh guv-prod 'cd /opt/guv/bus-booking-platform/BE-bus-booking-platform && docker compose -f docker-compose.prod.yml logs -f'"
 echo "4. Monitor Caddy certificates: docker compose -f docker-compose.prod.yml logs caddy"
 echo ""
 echo -e "${GREEN}Frontend:${NC} https://guv.kivugreen.cd"
-echo -e "${GREEN}Backend API:${NC} https://guv.ai.kivugreen.cd"
-echo -e "${GREEN}WhatsApp QR:${NC} https://guv.ai.kivugreen.cd/api/whatsapp/qr (requires X-QR-Token)"
+echo -e "${GREEN}Backend API:${NC} https://guv_ai.kivugreen.cd"
+echo -e "${GREEN}WhatsApp QR:${NC} https://guv_ai.kivugreen.cd/api/whatsapp/qr (requires X-QR-Token)"

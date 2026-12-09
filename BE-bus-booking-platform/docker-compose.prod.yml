@@ -64,7 +64,7 @@ services:
       dockerfile: Dockerfile
       target: production
       args:
-        VITE_API_URL: "https://guv.ai.kivugreen.cd"
+        VITE_API_URL: "https://guv_ai.kivugreen.cd"
     depends_on:
       - api
     restart: unless-stopped
