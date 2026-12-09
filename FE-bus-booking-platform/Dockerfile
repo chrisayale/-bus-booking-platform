@@ -2,7 +2,22 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci
+
+# npm with retry config and longer timeouts
+ENV NPM_CONFIG_FETCH_RETRIES=5 \
+    NPM_CONFIG_FETCH_RETRY_FACTOR=2 \
+    NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=10000 \
+    NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=60000 \
+    NPM_CONFIG_PREFER_OFFLINE=false \
+    NPM_CONFIG_AUDIT=false \
+    NPM_CONFIG_FUND=false
+
+RUN for i in 1 2 3 4 5; do \
+        echo "Attempt $i/5: npm ci..." && \
+        npm ci && break || \
+        (echo "Retry in 10s..." && sleep 10); \
+    done
+
 COPY . .
 ARG VITE_API_URL
 ENV VITE_API_URL=$VITE_API_URL

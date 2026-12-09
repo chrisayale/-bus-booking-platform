@@ -11,14 +11,17 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o /app/server ./cmd/api
 # Run stage
 FROM alpine:3.19
 
-# Install ca-certificates using explicit mirrors with retry (no apk update needed)
-RUN for i in 1 2 3 4 5; do \
-        echo "Attempt $i/5: apk add ca-certificates..." && \
+# Install ca-certificates using reliable mirrors with aggressive retry
+# Using multiple mirrors for redundancy: uk.alpinelinux.org + fastly
+RUN for i in 1 2 3 4 5 6 7 8 9 10; do \
+        echo "Attempt $i/10: apk add ca-certificates..." && \
         apk add --no-cache \
-            -X https://mirrors.edge.kernel.org/alpine/v3.19/main \
-            -X https://mirrors.edge.kernel.org/alpine/v3.19/community \
+            -X https://uk.alpinelinux.org/alpine/v3.19/main \
+            -X https://uk.alpinelinux.org/alpine/v3.19/community \
+            -X https://alpine.global.ssl.fastly.net/alpine/v3.19/main \
+            -X https://alpine.global.ssl.fastly.net/alpine/v3.19/community \
             ca-certificates && break || \
-        (echo "Retry in 10s..." && sleep 10); \
+        (echo "Retry in 5s..." && sleep 5); \
     done
 
 WORKDIR /app
