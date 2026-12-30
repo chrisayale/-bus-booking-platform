@@ -6,33 +6,21 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"unicode"
 
 	"github.com/bus-booking/BE-bus-booking-platform/internal/payments"
 	"github.com/bus-booking/BE-bus-booking-platform/internal/utils"
-	"go.mau.fi/whatsmeow/types"
 )
 
-// CleanPhoneNumber removes all non-digit characters and ensures the number starts with the DRC country code (243).
+// CleanPhoneNumber returns a number in international form, without + or spaces. A number
+// without a country code is Congolese (243).
 func CleanPhoneNumber(phone string) string {
-	// Remove all non-digit characters
-	var digits string
-	for _, char := range phone {
-		if unicode.IsDigit(char) {
-			digits += string(char)
-		}
+	digits := strings.TrimPrefix(digitsOf(phone), "00")
+	if strings.HasPrefix(digits, "0") {
+		return "243" + digits[1:]
 	}
-
-	// If the number starts with '0', assume it's a local DRC number and replace the leading '0' with '243'
-	if len(digits) > 0 && digits[0] == '0' {
-		digits = "243" + digits[1:]
+	if len(digits) == 9 {
+		return "243" + digits
 	}
-
-	// If the number does not start with '243', prepend '243' (assuming it's a local number without the leading zero)
-	if !strings.HasPrefix(digits, "243") {
-		digits = "243" + digits
-	}
-
 	return digits
 }
 
@@ -78,7 +66,7 @@ func InitiateOnlinePayment(journeyID string, journey JourneyResult, passengers [
 	meta := PendingBookingMetadata{
 		JourneyID:   journeyID,
 		GuestName:   passengers[0].Name,
-		GuestEmail:  fmt.Sprintf("whatsapp+%s@ayaletrans.local", phone),
+		GuestEmail:  guestEmail(phone),
 		GuestPhone:  CleanPhoneNumber(phone),
 		Passengers:  passengers,
 		PaymentType: "carte",
@@ -191,7 +179,7 @@ func InitiateMobileMoneyPayment(journeyID string, journey JourneyResult, passeng
 	meta := PendingBookingMetadata{
 		JourneyID:   journeyID,
 		GuestName:   passengers[0].Name,
-		GuestEmail:  fmt.Sprintf("whatsapp+%s@ayaletrans.local", guestPhone),
+		GuestEmail:  guestEmail(guestPhone),
 		GuestPhone:  CleanPhoneNumber(guestPhone),
 		Passengers:  passengers,
 		PaymentType: "mobile money",
@@ -248,116 +236,6 @@ func InitiateMobileMoneyPayment(journeyID string, journey JourneyResult, passeng
 
 	log.Printf("[DEBUG] InitiateMobileMoneyPayment terminé avec succès pour la référence %s", reference)
 	return res.Message, reference, nil
-}
-
-// handlePaymentExpiration gère l'expiration d'un paiement en envoyant une notification
-// et en mettant à jour l'état de la session. Cette fonction est centralisée pour éviter
-// la duplication du code entre StartOrderStatusPoller et StartPaymentTimeoutWorker.
-func handlePaymentExpiration(reference string, orderNumber string) {
-	// Get the payment to extract metadata for notification
-	payment, err := payments.GetByOrderNumber(DB, orderNumber)
-	if err != nil || !payment.Metadata.Valid || payment.Metadata.String == "" {
-		log.Printf("[PAYMENT EXPIRATION] Could not retrieve payment metadata for reference %s: %v", reference, err)
-		return
-	}
-
-	var pendingMeta PendingBookingMetadata
-	if err := json.Unmarshal([]byte(payment.Metadata.String), &pendingMeta); err != nil {
-		log.Printf("[PAYMENT EXPIRATION] Failed to unmarshal metadata for reference %s: %v", reference, err)
-		return
-	}
-
-	// Use RecipientJID if available (exact JID/LID from user's session)
-	var jid types.JID
-	if pendingMeta.RecipientJID != "" {
-		jidStr := strings.TrimSpace(pendingMeta.RecipientJID)
-		if jidStr != "" {
-			parsedJID, err := types.ParseJID(jidStr)
-			if err == nil {
-				jid = parsedJID
-			} else {
-				log.Printf("[PAYMENT EXPIRATION] Failed to parse RecipientJID '%s': %v", pendingMeta.RecipientJID, err)
-			}
-		}
-	}
-	// Fallback to building JID from phone number if RecipientJID is not available or invalid
-	if jid.IsEmpty() {
-		cleanedPhone := CleanPhoneNumber(pendingMeta.GuestPhone)
-		// Validate cleanedPhone: must be exactly 12 digits for DRC format (243xxxxxxxxx)
-		if len(cleanedPhone) == 12 {
-			// Check session state and send expiration message only if not already sent
-			s := getSession(cleanedPhone)
-			if !s.NotificationSent {
-				// If this is a retry that has expired/failed, immediately cancel and return to main menu
-				if s.HasRetried {
-					// Reset session completely
-					resetSession(cleanedPhone)
-					// Send specific cancellation message for retry failure
-					message := "⌛ Le délai de la relance a expiré. La transaction est annulée."
-					jid = types.NewJID(cleanedPhone, "s.whatsapp.net")
-					SendText(jid, message)
-					return
-				}
-
-				// Normal expiration handling (first timeout)
-				s.NotificationSent = true
-				s.Step = StepPaymentExpired
-				s.PaymentError = "Le temps alloué pour le paiement est expiré"
-				saveSession(cleanedPhone, s)
-				jid = types.NewJID(cleanedPhone, "s.whatsapp.net")
-				var message string
-				if s.HasRetried {
-					message = "😔 Le temps alloué pour le paiement est expiré. Votre transaction a été automatiquement annulée.\n\n❌ Nombre maximum de relances atteint. La réservation a été annulée."
-				} else {
-					message = "😔 Le temps alloué pour le paiement est expiré. Votre transaction a été automatiquement annulée.\n\nChoisissez une option :\n1️⃣ Relancer le paiement\n2️⃣ Annuler / Retour au menu principal"
-				}
-				SendText(jid, message)
-			}
-		} else {
-			log.Printf("[PAYMENT EXPIRATION] Invalid cleanedPhone for JID creation: %s", cleanedPhone)
-		}
-	}
-
-	if !jid.IsEmpty() {
-		// Check session state and send expiration message only if not already sent
-		// We need to get the session again since we might have built the jid from RecipientJID
-		var phone string
-		if pendingMeta.RecipientJID != "" && !jid.IsEmpty() {
-			// Extract phone from JID (format: 243xxxxxxxxx@s.whatsapp.net)
-			jidStr := jid.String()
-			if atIdx := strings.Index(jidStr, "@"); atIdx > 0 {
-				phone = jidStr[:atIdx]
-			}
-		} else {
-			phone = CleanPhoneNumber(pendingMeta.GuestPhone)
-		}
-
-		if phone != "" {
-			s := getSession(phone)
-			if !s.NotificationSent {
-				// If this is a retry that has expired/failed, immediately cancel and return to main menu
-				if s.HasRetried {
-					// Reset session completely
-					resetSession(phone)
-					// Send specific cancellation message for retry failure
-					message := "⌛ Le délai de la relance a expiré. La transaction est annulée."
-					SendText(jid, message)
-					return
-				}
-
-				// Normal expiration handling (first timeout)
-				s.NotificationSent = true
-				s.Step = StepPaymentExpired
-				s.PaymentError = "Le temps alloué pour le paiement est expiré"
-				saveSession(phone, s)
-				message := "😔 Le temps alloué pour le paiement est expiré. Votre transaction a été automatiquement annulée.\n\nChoisissez une option :\n1️⃣ Relancer le paiement\n2️⃣ Annuler / Retour au menu principal"
-				if s.HasRetried {
-					message = "😔 Le temps alloué pour le paiement est expiré. Votre transaction a été automatiquement annulée.\n\n❌ Nombre maximum de relances atteint. La réservation a été annulée."
-				}
-				SendText(jid, message)
-			}
-		}
-	}
 }
 
 // mapPaymentType maps the legacy payment type string to the new payment method values

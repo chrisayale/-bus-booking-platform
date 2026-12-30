@@ -123,7 +123,7 @@ func bookPaidSeats(tx *sqlx.Tx, p *payments.Payment) (PendingBookingMetadata, []
 	if err := ensureFreeSeats(tx, meta.JourneyID, meta.ClassID, meta.Passengers); err != nil {
 		return meta, nil, "", err
 	}
-	tickets, ref, err := createGuestBookingTx(tx, meta.JourneyID, meta.GuestName, meta.GuestEmail, meta.Passengers, AppURL, mapPaymentType(meta.PaymentType), meta.ClassID)
+	tickets, ref, err := createGuestBookingTx(tx, meta.JourneyID, meta.GuestName, meta.GuestEmail, meta.Passengers, mapPaymentType(meta.PaymentType), meta.ClassID)
 	return meta, tickets, ref, err
 }
 
@@ -228,14 +228,10 @@ func paymentRecipient(meta PendingBookingMetadata) types.JID {
 	return types.NewJID(CleanPhoneNumber(meta.GuestPhone), types.DefaultUserServer)
 }
 
-// waitingSession returns the customer's session only if it is still waiting on this
-// payment, so that a customer who has moved on is not interrupted.
-func waitingSession(jid types.JID, p *payments.Payment) *Session {
-	s := getSession(jid.User)
-	if s.Step == StepPaymentCompleted && s.OrderNumber == p.Reference {
-		return s
-	}
-	return nil
+// waitingFor tells whether the customer is still waiting on this payment, so that one
+// who has moved on is not interrupted.
+func (s *Session) waitingFor(p *payments.Payment) bool {
+	return s.Step == StepPaymentCompleted && s.OrderNumber == p.Reference
 }
 
 func recoverNotification(reference string) {
@@ -247,9 +243,11 @@ func recoverNotification(reference string) {
 func notifyPaymentSuccess(p *payments.Payment, meta PendingBookingMetadata, tickets []CreatedTicket, ref string) {
 	defer recoverNotification(p.Reference)
 	jid := paymentRecipient(meta)
-	if waitingSession(jid, p) != nil {
-		resetSession(jid.User)
-	}
+	inConversation(jid, func(s *Session) {
+		if s.waitingFor(p) {
+			s.reset()
+		}
+	})
 	if Client == nil {
 		log.Printf("[PAYMENT] WhatsApp non connecté, billets %s non envoyés", ref)
 		return
@@ -267,7 +265,7 @@ func notifyPaymentSuccess(p *payments.Payment, meta PendingBookingMetadata, tick
 	}
 
 	SendText(jid, fmt.Sprintf("✅ PAIEMENT CONFIRMÉ !\n\n🧾 REÇU DE FACTURATION :\n- Réservation : %s\n- ID Transaction : %s\n- Mode de paiement : %s\n- Montant : %.2f %s\n- Date & Heure : %s\n- Statut : Confirmé & Validé\n\n🎟️ Vos billet(s) sont désormais OFFICIELLEMENT CONFIRMÉ(S).\n⚠️ Veuillez présenter ce(s) billet(s) ou votre code de réservation lors de l'embarquement pour vérification.\n\n🚌 Toute l'équipe d'AyaleTrans vous souhaite un très bon voyage !\n\n📞 Assistance Client :\n- Tél & WhatsApp : +243974645174",
-		ref, p.Reference, meta.PaymentType, p.Amount, p.Currency, p.CreatedAt.Format("02/01/2006 15:04:05")))
+		ref, p.Reference, meta.PaymentType, p.Amount, p.Currency, p.CreatedAt.In(zone).Format("02/01/2006 15:04:05")))
 
 	if results := enrichJourneys(journeys); len(results) > 0 {
 		for _, t := range tickets {
@@ -283,19 +281,15 @@ func notifyTicketDelayed(p *payments.Payment) {
 		return
 	}
 	jid := paymentRecipient(meta)
-	if waitingSession(jid, p) != nil {
-		resetSession(jid.User)
-	}
+	inConversation(jid, func(s *Session) {
+		if s.waitingFor(p) {
+			s.reset()
+		}
+	})
 	SendText(jid, fmt.Sprintf("⚠️ Votre paiement a bien été reçu, mais votre billet n'a pas encore pu être créé.\n\nNe payez pas une seconde fois. Si vous ne recevez pas votre billet rapidement, contactez le support : +243974645174\n🧾 Référence paiement : %s", p.Reference))
 }
 
 func notifyPaymentFailure(p *payments.Payment, providerMessage string) {
-	defer recoverNotification(p.Reference)
-	meta, err := paymentMetadata(p)
-	if err != nil {
-		return
-	}
-
 	reason := "😔 Votre paiement a échoué."
 	msg := strings.ToLower(providerMessage)
 	containsAny := func(words ...string) bool {
@@ -312,13 +306,30 @@ func notifyPaymentFailure(p *payments.Payment, providerMessage string) {
 		reason = "💳 Votre transaction a été refusée par la banque ou l'opérateur."
 	}
 
-	jid := paymentRecipient(meta)
-	if s := waitingSession(jid, p); s != nil {
-		s.Step = StepPaymentFailed
-		s.PaymentError = reason
-		saveSession(jid.User, s)
+	notifyPaymentEnded(p, StepPaymentFailed, reason)
+}
+
+// notifyPaymentEnded tells the customer that a payment did not succeed, and offers to
+// start it again once if they are still waiting on it.
+func notifyPaymentEnded(p *payments.Payment, step Step, reason string) {
+	meta, err := paymentMetadata(p)
+	if err != nil {
+		return
 	}
-	SendText(jid, reason+"\n\nChoisissez une option :\n1️⃣ Relancer le paiement\n2️⃣ Annuler / Retour au menu principal")
+	jid := paymentRecipient(meta)
+	inConversation(jid, func(s *Session) {
+		switch {
+		case !s.waitingFor(p):
+			reason += "\n\nTapez *menu* pour faire une nouvelle réservation."
+		case s.HasRetried:
+			s.reset()
+			reason += "\n\nLa réservation est annulée. Tapez *menu* pour recommencer."
+		default:
+			s.Step, s.PaymentError = step, reason
+			reason = getPromptForStep(s)
+		}
+		SendText(jid, reason)
+	})
 }
 
 // StartOrderStatusPoller checks a new payment every 5 seconds for 5 minutes, in case
@@ -396,7 +407,7 @@ func expireStalePayments() {
 		}
 		// After a long outage, do not message customers about old attempts
 		if changed && p.OrderNumber.Valid && age < time.Hour {
-			handlePaymentExpiration(p.Reference, p.OrderNumber.String)
+			notifyPaymentEnded(&p, StepPaymentExpired, "⌛ Le délai de paiement est dépassé.")
 		}
 	}
 }

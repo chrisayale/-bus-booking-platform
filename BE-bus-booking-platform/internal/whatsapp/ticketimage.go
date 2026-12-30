@@ -38,10 +38,10 @@ func renderTicketCard(agencyName, bookingRef, origin, destination, date, depTime
 
 	dc.SetColor(color.White)
 	dc.SetFontFace(loadFace(gobold.TTF, 28))
-	dc.DrawStringAnchored("BUS  "+agencyName, margin+24, margin+45, 0, 0.5)
+	dc.DrawStringAnchored(agencyName, margin+24, margin+45, 0, 0.5)
 
 	dc.SetFontFace(loadFace(goregular.TTF, 15))
-	dc.DrawStringAnchored("Booking Ref", W-margin-24, margin+28, 1, 0.5)
+	dc.DrawStringAnchored("Réservation", W-margin-24, margin+28, 1, 0.5)
 	dc.SetFontFace(loadFace(gobold.TTF, 18))
 	dc.DrawStringAnchored(bookingRef, W-margin-24, margin+58, 1, 0.5)
 
@@ -72,7 +72,7 @@ func renderTicketCard(agencyName, bookingRef, origin, destination, date, depTime
 	passY := routeY + routeH + 40
 	dc.SetColor(color.RGBA{100, 116, 139, 255})
 	dc.SetFontFace(loadFace(goregular.TTF, 13))
-	dc.DrawStringAnchored("PASSENGER", margin, passY, 0, 0.5)
+	dc.DrawStringAnchored("PASSAGER", margin, passY, 0, 0.5)
 
 	dc.SetColor(color.RGBA{15, 23, 42, 255})
 	dc.SetFontFace(loadFace(gobold.TTF, 22))
@@ -92,7 +92,7 @@ func renderTicketCard(agencyName, bookingRef, origin, destination, date, depTime
 	dc.Fill()
 	dc.SetColor(blue)
 	dc.SetFontFace(loadFace(goregular.TTF, 13))
-	dc.DrawStringAnchored("SEAT", seatBoxX+seatBoxW/2, passY+15, 0.5, 0.5)
+	dc.DrawStringAnchored("SIÈGE", seatBoxX+seatBoxW/2, passY+15, 0.5, 0.5)
 	for size := 32.0; size >= 14; size -= 2 { // "VIP-12" is longer than "12"
 		dc.SetFontFace(loadFace(gobold.TTF, size))
 		if w, _ := dc.MeasureString(seatNumber); w <= seatBoxW-20 {
@@ -118,7 +118,7 @@ func renderTicketCard(agencyName, bookingRef, origin, destination, date, depTime
 
 	dc.SetColor(color.RGBA{148, 163, 184, 255})
 	dc.SetFontFace(loadFace(goregular.TTF, 14))
-	dc.DrawStringAnchored("Show this QR code at boarding", midX, float64(qrY+qrSize+30), 0.5, 0.5)
+	dc.DrawStringAnchored("Présentez ce QR code à l'embarquement", midX, float64(qrY+qrSize+30), 0.5, 0.5)
 
 	// Separator
 	sepY := float64(qrY+qrSize) + 60
@@ -131,13 +131,16 @@ func renderTicketCard(agencyName, bookingRef, origin, destination, date, depTime
 	infoY := sepY + 40
 	dc.SetColor(color.RGBA{100, 116, 139, 255})
 	dc.SetFontFace(loadFace(goregular.TTF, 13))
-	dc.DrawStringAnchored("PRICE", margin, infoY, 0, 0.5)
+	dc.DrawStringAnchored("PRIX", margin, infoY, 0, 0.5)
 
 	dc.SetColor(color.RGBA{5, 150, 105, 255})
 	dc.SetFontFace(loadFace(gobold.TTF, 34))
-	dc.DrawStringAnchored(fmt.Sprintf("%.0f USD", price), margin, infoY+38, 0, 0.5)
+	dc.DrawStringAnchored(fmt.Sprintf("%.2f USD", price), margin, infoY+38, 0, 0.5)
 
 	dc.SetColor(color.RGBA{5, 150, 105, 255})
+	if status == "À payer" {
+		dc.SetColor(color.RGBA{220, 38, 38, 255})
+	}
 	dc.DrawCircle(W-margin-120, infoY, 6)
 	dc.Fill()
 	dc.SetColor(color.RGBA{51, 65, 85, 255})
@@ -145,12 +148,12 @@ func renderTicketCard(agencyName, bookingRef, origin, destination, date, depTime
 	dc.DrawStringAnchored(status, W-margin-105, infoY, 0, 0.5)
 
 	// Bus / Tel
-	busY := infoY + 62
+	busY := infoY + 84
 	dc.SetColor(color.RGBA{100, 116, 139, 255})
 	dc.SetFontFace(loadFace(goregular.TTF, 14))
-	line := "Bus: " + busReg
+	line := "Véhicule : " + busReg
 	if agencyPhone != "" {
-		line += "   |   Tel: " + agencyPhone
+		line += "   |   Tél : " + agencyPhone
 	}
 	dc.DrawStringAnchored(line, margin, busY, 0, 0.5)
 
@@ -161,7 +164,7 @@ func renderTicketCard(agencyName, bookingRef, origin, destination, date, depTime
 	dc.Fill()
 	dc.SetColor(color.RGBA{148, 163, 184, 255})
 	dc.SetFontFace(loadFace(goregular.TTF, 12))
-	dc.DrawStringAnchored("Present this ticket at boarding. Valid for the scheduled journey only.", midX, footerY, 0.5, 0.5)
+	dc.DrawStringAnchored("Billet à présenter à l'embarquement. Valable uniquement pour ce voyage.", midX, footerY, 0.5, 0.5)
 
 	var buf bytes.Buffer
 	if err := dc.EncodePNG(&buf); err != nil {

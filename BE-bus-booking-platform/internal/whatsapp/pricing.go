@@ -53,12 +53,12 @@ func checkSeatsAvailable(journeyID, classID string, seats int) error {
 		Remaining   int    `db:"remaining"`
 	}
 	if err := DB.Get(&j, `
-		SELECT j.status IN ('scheduled', 'boarding') AND j.departure_date >= CURRENT_DATE AS open,
+		SELECT j.status IN ('scheduled', 'boarding') AND j.departure_date + j.departure_time > $2::timestamp AS open,
 			j.vehicle_type,
 			b.capacity - (SELECT COUNT(*) FROM tickets t
 				WHERE t.journey_id = j.id AND t.status IN ('active', 'checked_in')) AS remaining
 		FROM journeys j JOIN buses b ON b.id = j.bus_id
-		WHERE j.id = $1`, journeyID); err != nil {
+		WHERE j.id = $1`, journeyID, localNow()); err != nil {
 		log.Printf("[ERROR] Places du voyage %s illisibles : %v", journeyID, err)
 		return fmt.Errorf("impossible de vérifier les places disponibles")
 	}
