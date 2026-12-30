@@ -11,6 +11,7 @@ const (
 	StepSearchDateChoice       Step = "search_date_choice"
 	StepSearchDate             Step = "search_date"
 	StepSearchResults          Step = "search_results"
+	StepClassChoice            Step = "class_choice"   // for bateau
 	StepSeatsCount             Step = "seats_count"
 	StepPassengerName          Step = "passenger_name"
 	StepPassengerPhone         Step = "passenger_phone"
@@ -138,6 +139,16 @@ type Session struct {
 	Data           map[string]interface{}
 	AgentName                 string
 	AssignedAgencies          []Agency
+	// Class selection for bateau
+	SelectedClassID string
+	SelectedClass   ClassInfo
+}
+
+type ClassInfo struct {
+	ID             string
+	Name           string
+	Price          float64
+	AvailableSeats int
 }
 
 type JourneyResult struct {
@@ -152,6 +163,8 @@ type JourneyResult struct {
 	AgencyName      string
 	AgencyPhone     string
 	BusRegistration string
+	VehicleType     string
+	Classes         []ClassInfo
 }
 
 var sessions = map[string]*Session{}

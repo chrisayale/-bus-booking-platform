@@ -1,7 +1,9 @@
 package database
 
 import (
+	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -9,7 +11,8 @@ import (
 	"strings"
 
 	"github.com/jmoiron/sqlx"
-	"github.com/lib/pq"
+	_ "github.com/lib/pq"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // EnsurePgBouncerParams adds PgBouncer/Neon compatible parameters to the database URL
@@ -70,6 +73,15 @@ func Connect(databaseURL string) (*sqlx.DB, error) {
 	return db, nil
 }
 
+// migrationLockID identifies the advisory lock that serializes migrations when
+// several API instances start at the same time.
+const migrationLockID = 7203190426
+
+const initialMigration = "001_initial_schema.sql"
+
+// RunMigrations applies each embedded migration exactly once, in file name order.
+// Applied files are recorded in schema_migrations. Each migration and its record
+// are committed together, so a failure leaves no partial change behind.
 func RunMigrations(db *sqlx.DB) error {
 	entries, err := migrationsFS.ReadDir("migrations")
 	if err != nil {
@@ -85,24 +97,68 @@ func RunMigrations(db *sqlx.DB) error {
 	sort.Strings(files)
 
 	for _, file := range files {
-		content, err := migrationsFS.ReadFile("migrations/" + file)
-		if err != nil {
-			log.Printf("Warning: failed to read migration %s: %v", file, err)
-			continue
-		}
-
-		log.Printf("Running migration: %s", file)
-		if _, err := db.Exec(string(content)); err != nil {
-			// Only skip "already exists" errors — fail on everything else
-			if pgErr, ok := err.(*pq.Error); ok && (pgErr.Code == "42P07" || pgErr.Code == "42710" || pgErr.Code == "42701") {
-				log.Printf("Skipping migration %s (already applied): %v", file, err)
-				continue
-			}
+		if err := applyMigration(db, file); err != nil {
 			return fmt.Errorf("migration %s failed: %w", file, err)
 		}
 	}
 
 	return nil
+}
+
+func applyMigration(db *sqlx.DB, file string) error {
+	content, err := migrationsFS.ReadFile("migrations/" + file)
+	if err != nil {
+		return fmt.Errorf("failed to read file: %w", err)
+	}
+
+	tx, err := db.Beginx()
+	if err != nil {
+		return fmt.Errorf("failed to start transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Released automatically at the end of the transaction
+	if _, err := tx.Exec(fmt.Sprintf(`SELECT pg_advisory_xact_lock(%d)`, migrationLockID)); err != nil {
+		return fmt.Errorf("failed to acquire migration lock: %w", err)
+	}
+	if _, err := tx.Exec(`
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			filename VARCHAR(255) PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`); err != nil {
+		return fmt.Errorf("failed to create schema_migrations: %w", err)
+	}
+
+	var applied bool
+	if err := tx.Get(&applied, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE filename = $1)`, file); err != nil {
+		return fmt.Errorf("failed to read schema_migrations: %w", err)
+	}
+	if applied {
+		return nil
+	}
+
+	// Databases created before schema_migrations existed already have the initial
+	// schema, which cannot be replayed. All later migrations are safe to replay.
+	alreadyInPlace := false
+	if file == initialMigration {
+		if err := tx.Get(&alreadyInPlace, `SELECT to_regclass('organizations') IS NOT NULL`); err != nil {
+			return fmt.Errorf("failed to check existing schema: %w", err)
+		}
+	}
+
+	if alreadyInPlace {
+		log.Printf("Recording migration %s (schema already in place)", file)
+	} else {
+		log.Printf("Running migration: %s", file)
+		if _, err := tx.Exec(string(content)); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.Exec(`INSERT INTO schema_migrations (filename) VALUES ($1)`, file); err != nil {
+		return fmt.Errorf("failed to record migration: %w", err)
+	}
+	return tx.Commit()
 }
 
 func RunSeed(db *sqlx.DB) error {
@@ -126,156 +182,46 @@ func RunSeed(db *sqlx.DB) error {
 	return nil
 }
 
-// CleanupTestData removes test agencies and associated accounts to allow fresh agency registrations.
-// Keeps only the Super Admin account (superadmin@ayaletrans.com).
-func CleanupTestData(db *sqlx.DB) error {
-	log.Println("Cleaning up test agencies and associated accounts...")
+const superAdminEmail = "superadmin@ayaletrans.com"
 
-	// First, find organizations to delete (exclude any that might be needed, but we clean all test orgs)
-	// We'll delete all organizations except we keep none - super admin has no org
-	// Delete associated data in correct order due to foreign keys
-
-	// 1. Delete tickets for journeys of these orgs
-	// 2. Delete bookings for users of these orgs
-	// 3. Delete journeys, buses, routes, route_stops for these orgs
-	// 4. Delete user_organizations entries
-	// 5. Delete users with role 'owner', 'agent', 'controller' (keep super_admin, platform_admin, passenger)
-	// 6. Delete organizations
-
-	// Get organization IDs to delete (all of them for clean slate)
-	var orgIDs []string
-	err := db.Select(&orgIDs, `SELECT id FROM organizations`)
-	if err != nil {
-		return fmt.Errorf("failed to fetch organizations: %w", err)
+// EnsureSuperAdmin creates the super admin account, or resets its password, from
+// SUPER_ADMIN_PASSWORD. Without a password it changes nothing: an existing account keeps
+// the password stored in the database.
+func EnsureSuperAdmin(db *sqlx.DB, password string) error {
+	var currentHash string
+	err := db.Get(&currentHash, `SELECT password_hash FROM users WHERE email = $1`, superAdminEmail)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("failed to read super admin: %w", err)
 	}
 
-	if len(orgIDs) > 0 {
-		// Build placeholders for IN clause
-		placeholders := make([]string, len(orgIDs))
-		args := make([]interface{}, len(orgIDs))
-		for i, id := range orgIDs {
-			placeholders[i] = fmt.Sprintf("$%d", i+1)
-			args[i] = id
+	if password == "" {
+		if currentHash == "" {
+			log.Println("No super admin account: set SUPER_ADMIN_PASSWORD to create it")
 		}
-		inClause := strings.Join(placeholders, ", ")
-
-		// Delete in transaction for consistency
-		tx, err := db.Beginx()
-		if err != nil {
-			return fmt.Errorf("failed to start transaction: %w", err)
-		}
-		defer tx.Rollback()
-
-		// Delete tickets for journeys of these orgs
-		_, err = tx.Exec(fmt.Sprintf(`
-			DELETE FROM tickets WHERE journey_id IN (
-				SELECT id FROM journeys WHERE organization_id IN (%s)
-			)`, inClause), args...)
-		if err != nil {
-			return fmt.Errorf("failed to delete tickets: %w", err)
-		}
-
-		// Delete bookings for users of these orgs (owners)
-		_, err = tx.Exec(fmt.Sprintf(`
-			DELETE FROM bookings WHERE user_id IN (
-				SELECT id FROM users WHERE organization_id IN (%s)
-			)`, inClause), args...)
-		if err != nil {
-			return fmt.Errorf("failed to delete bookings: %w", err)
-		}
-
-		// Delete journeys
-		_, err = tx.Exec(fmt.Sprintf(`DELETE FROM journeys WHERE organization_id IN (%s)`, inClause), args...)
-		if err != nil {
-			return fmt.Errorf("failed to delete journeys: %w", err)
-		}
-
-		// Delete buses
-		_, err = tx.Exec(fmt.Sprintf(`DELETE FROM buses WHERE organization_id IN (%s)`, inClause), args...)
-		if err != nil {
-			return fmt.Errorf("failed to delete buses: %w", err)
-		}
-
-		// Delete route_stops for routes of these orgs
-		_, err = tx.Exec(fmt.Sprintf(`
-			DELETE FROM route_stops WHERE route_id IN (
-				SELECT id FROM routes WHERE organization_id IN (%s)
-			)`, inClause), args...)
-		if err != nil {
-			return fmt.Errorf("failed to delete route_stops: %w", err)
-		}
-
-		// Delete routes
-		_, err = tx.Exec(fmt.Sprintf(`DELETE FROM routes WHERE organization_id IN (%s)`, inClause), args...)
-		if err != nil {
-			return fmt.Errorf("failed to delete routes: %w", err)
-		}
-
-		// Delete user_organizations entries for these orgs
-		_, err = tx.Exec(fmt.Sprintf(`DELETE FROM user_organizations WHERE organization_id IN (%s)`, inClause), args...)
-		if err != nil {
-			return fmt.Errorf("failed to delete user_organizations: %w", err)
-		}
-
-		// Delete users with role in ('owner', 'agent', 'controller') for these orgs
-		_, err = tx.Exec(fmt.Sprintf(`
-			DELETE FROM users WHERE organization_id IN (%s) AND role IN ('owner', 'agent', 'controller')
-		`, inClause), args...)
-		if err != nil {
-			return fmt.Errorf("failed to delete users: %w", err)
-		}
-
-		// Delete organizations
-		_, err = tx.Exec(fmt.Sprintf(`DELETE FROM organizations WHERE id IN (%s)`, inClause), args...)
-		if err != nil {
-			return fmt.Errorf("failed to delete organizations: %w", err)
-		}
-
-		if err = tx.Commit(); err != nil {
-			return fmt.Errorf("failed to commit cleanup transaction: %w", err)
-		}
-
-		log.Printf("Cleaned up %d test organization(s) and associated data", len(orgIDs))
-	} else {
-		log.Println("No test organizations found to clean up")
+		return nil
+	}
+	if len(password) < 12 {
+		return errors.New("SUPER_ADMIN_PASSWORD must have at least 12 characters")
 	}
 
-	// Also clean up any pending_agencies
-	_, err = db.Exec(`DELETE FROM pending_agencies`)
-	if err != nil {
-		log.Printf("Warning: failed to clean pending_agencies: %v", err)
-	} else {
-		log.Println("Cleaned up pending_agencies table")
+	hash := currentHash
+	if bcrypt.CompareHashAndPassword([]byte(currentHash), []byte(password)) != nil {
+		newHash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		if err != nil {
+			return fmt.Errorf("failed to hash super admin password: %w", err)
+		}
+		hash = string(newHash)
 	}
 
-	return nil
-}
-
-// EnsureSuperAdmin ensures the super admin account exists on every startup.
-// Uses UPSERT (ON CONFLICT) to be idempotent — safe to run on every boot.
-// Uses "super_admin" role which has full admin privileges in the application.
-func EnsureSuperAdmin(db *sqlx.DB) error {
-	const superAdminEmail = "superadmin@ayaletrans.com"
-	const superAdminPasswordHash = "$2a$10$2xGTAcz5UTTDVbKjL1UDhOahYCvle7Y3.ghA5lGGTRUvAgeJd86Rm" // bcrypt cost 10 for "Chrisayale@2020"
-	const superAdminFullName = "Super Admin"
-	const superAdminPhone = "+212 6XX ZZZ ZZZ"
-	const superAdminRole = "super_admin"
-
-	query := `
-		INSERT INTO users (email, password_hash, full_name, phone, role, is_verified, is_active)
-		VALUES ($1, $2, $3, $4, $5, true, true)
+	if _, err := db.Exec(`
+		INSERT INTO users (email, password_hash, full_name, role, is_verified, is_active)
+		VALUES ($1, $2, 'Super Admin', 'super_admin', true, true)
 		ON CONFLICT (email) DO UPDATE SET
 			password_hash = EXCLUDED.password_hash,
-			full_name = EXCLUDED.full_name,
-			phone = EXCLUDED.phone,
 			role = EXCLUDED.role,
-			is_verified = EXCLUDED.is_verified,
-			is_active = EXCLUDED.is_active,
-			updated_at = NOW()
-	`
-
-	log.Println("Ensuring super admin account exists...")
-	if _, err := db.Exec(query, superAdminEmail, superAdminPasswordHash, superAdminFullName, superAdminPhone, superAdminRole); err != nil {
+			is_verified = true,
+			is_active = true,
+			updated_at = NOW()`, superAdminEmail, hash); err != nil {
 		return fmt.Errorf("failed to ensure super admin: %w", err)
 	}
 	log.Println("Super admin account ensured")

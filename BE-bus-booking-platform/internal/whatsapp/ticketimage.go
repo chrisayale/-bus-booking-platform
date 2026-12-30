@@ -93,7 +93,12 @@ func renderTicketCard(agencyName, bookingRef, origin, destination, date, depTime
 	dc.SetColor(blue)
 	dc.SetFontFace(loadFace(goregular.TTF, 13))
 	dc.DrawStringAnchored("SEAT", seatBoxX+seatBoxW/2, passY+15, 0.5, 0.5)
-	dc.SetFontFace(loadFace(gobold.TTF, 32))
+	for size := 32.0; size >= 14; size -= 2 { // "VIP-12" is longer than "12"
+		dc.SetFontFace(loadFace(gobold.TTF, size))
+		if w, _ := dc.MeasureString(seatNumber); w <= seatBoxW-20 {
+			break
+		}
+	}
 	dc.DrawStringAnchored(seatNumber, seatBoxX+seatBoxW/2, passY+55, 0.5, 0.5)
 
 	// QR code

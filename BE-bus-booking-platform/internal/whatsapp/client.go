@@ -211,7 +211,7 @@ func startNewPairing() {
 			}
 		}()
 		for evt := range qrChan {
-			log.Printf("[WHATSAPP-DEBUG] Événement QR reçu: type=%s, code=%s", evt.Event, evt.Code)
+			log.Printf("[WHATSAPP-DEBUG] Événement QR reçu: type=%s", evt.Event)
 			if evt.Event == "code" {
 				log.Printf("[WHATSAPP-INIT] 📱 Nouveau QR code WhatsApp généré!")
 				log.Printf("[WHATSAPP-INIT] 📱 Ouvrez /api/whatsapp/qr pour voir le QR code en image")

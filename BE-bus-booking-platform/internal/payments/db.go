@@ -37,6 +37,8 @@ type Payment struct {
 	Description       sql.NullString `db:"description" json:"description,omitempty"`
 	CallbackData      sql.NullString `db:"callback_data" json:"-"`
 	Metadata          sql.NullString `db:"metadata" json:"-"`
+	// BookingReference is set once tickets have been issued for this payment
+	BookingReference  sql.NullString `db:"booking_reference" json:"booking_reference,omitempty"`
 	CreatedAt         time.Time      `db:"created_at" json:"created_at"`
 	UpdatedAt         time.Time      `db:"updated_at" json:"updated_at"`
 }
@@ -87,41 +89,53 @@ func GetByOrderNumber(db *sqlx.DB, orderNumber string) (*Payment, error) {
 	return &p, nil
 }
 
-// MarkSuccess passe un paiement en SUCCESS et enregistre la référence opérateur + le
-// contenu brut du callback (utile pour debug/litiges).
-func MarkSuccess(db *sqlx.DB, orderNumber, providerReference, rawCallbackBody string) error {
-	_, err := db.Exec(`
+// MarkFulfilled passe un paiement en SUCCESS et le lie à la réservation émise. À appeler
+// dans la transaction qui crée la réservation.
+func MarkFulfilled(tx *sqlx.Tx, id, bookingReference, providerReference, rawCallbackBody string) error {
+	_, err := tx.Exec(`
 		UPDATE payments
-		SET status = $1, provider_reference = $2, callback_data = $3, updated_at = NOW()
-		WHERE order_number = $4`,
-		StatusSuccess, providerReference, rawCallbackBody, orderNumber)
+		SET status = $1, booking_reference = $2,
+			provider_reference = COALESCE(NULLIF($3, ''), provider_reference),
+			callback_data = COALESCE(NULLIF($4, ''), callback_data), updated_at = NOW()
+		WHERE id = $5`,
+		StatusSuccess, bookingReference, providerReference, rawCallbackBody, id)
 	return err
 }
 
-// MarkFailed passe un paiement en FAILED (le callback FlexPay a renvoyé un code != 0).
-func MarkFailed(db *sqlx.DB, orderNumber, rawCallbackBody string) error {
-	_, err := db.Exec(`
+// MarkPaidWithoutBooking enregistre un paiement reçu dont le billet n'a pas pu être créé.
+// Renvoie true seulement la première fois, pour ne prévenir le client qu'une fois.
+func MarkPaidWithoutBooking(db *sqlx.DB, id, providerReference, rawCallbackBody string) (bool, error) {
+	return changed(db.Exec(`
+		UPDATE payments
+		SET status = $1,
+			provider_reference = COALESCE(NULLIF($2, ''), provider_reference),
+			callback_data = COALESCE(NULLIF($3, ''), callback_data), updated_at = NOW()
+		WHERE id = $4 AND status <> $1 AND booking_reference IS NULL`,
+		StatusSuccess, providerReference, rawCallbackBody, id))
+}
+
+// MarkFailed passe un paiement en attente en FAILED. Un paiement déjà traité n'est jamais
+// modifié ; renvoie true si le statut a changé.
+func MarkFailed(db *sqlx.DB, orderNumber, rawCallbackBody string) (bool, error) {
+	return changed(db.Exec(`
 		UPDATE payments
 		SET status = $1, callback_data = $2, updated_at = NOW()
-		WHERE order_number = $3`,
-		StatusFailed, rawCallbackBody, orderNumber)
-	return err
+		WHERE order_number = $3 AND status = $4`,
+		StatusFailed, rawCallbackBody, orderNumber, StatusPending))
 }
 
-// MarkExpired passe un paiement en EXPIRED (le délai de paiement est dépassé).
-func MarkExpired(db *sqlx.DB, orderNumber, rawCallbackBody string) error {
-	_, err := db.Exec(`
-		UPDATE payments
-		SET status = $1, callback_data = $2, updated_at = NOW()
-		WHERE order_number = $3`,
-		StatusExpired, rawCallbackBody, orderNumber)
-	return err
+// MarkExpired passe un paiement en attente en EXPIRED (délai de paiement dépassé).
+// Renvoie true si le statut a changé.
+func MarkExpired(db *sqlx.DB, id string) (bool, error) {
+	return changed(db.Exec(`
+		UPDATE payments SET status = $1, updated_at = NOW() WHERE id = $2 AND status = $3`,
+		StatusExpired, id, StatusPending))
 }
 
-// MarkCancelled passe un paiement en CANCELLED (le client a annulé sur la page FlexPay).
-func MarkCancelled(db *sqlx.DB, orderNumber string) error {
-	_, err := db.Exec(`
-		UPDATE payments SET status = $1, updated_at = NOW() WHERE order_number = $2`,
-		StatusCancelled, orderNumber)
-	return err
+func changed(res sql.Result, err error) (bool, error) {
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }

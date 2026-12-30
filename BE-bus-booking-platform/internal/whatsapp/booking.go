@@ -34,7 +34,12 @@ func enrichJourneys(journeys []models.Journey) []JourneyResult {
 		var bus models.Bus
 		DB.Get(&bus, `SELECT * FROM buses WHERE id=$1`, j.BusID)
 
-		results = append(results, JourneyResult{
+		vehicleType := j.VehicleType
+		if vehicleType == "" {
+			vehicleType = bus.VehicleType
+		}
+
+		journeyResult := JourneyResult{
 			ID:              j.ID,
 			Origin:          route.Origin,
 			Destination:     route.Destination,
@@ -45,7 +50,30 @@ func enrichJourneys(journeys []models.Journey) []JourneyResult {
 			AgencyName:      org.Name,
 			AgencyPhone:     derefStr(org.Phone),
 			BusRegistration: bus.RegistrationNumber,
-		})
+			VehicleType:     vehicleType,
+			Classes:         nil,
+		}
+
+		// For bateau, fetch available classes
+		if vehicleType == "bateau" {
+			classes, err := models.JourneyClasses(DB, j.ID)
+			if err != nil {
+				log.Printf("[ERROR] Classes du voyage %s illisibles : %v", j.ID, err)
+			}
+			for _, c := range classes {
+				journeyResult.Classes = append(journeyResult.Classes, ClassInfo{
+					ID:             c.ID,
+					Name:           c.Name,
+					Price:          c.Price,
+					AvailableSeats: c.AvailableSeats,
+				})
+			}
+			if len(classes) > 0 {
+				journeyResult.Price = classes[0].Price // cheapest first
+			}
+		}
+
+		results = append(results, journeyResult)
 	}
 	return results
 }
@@ -168,17 +196,69 @@ type CreatedTicket struct {
 }
 
 func CreateGuestBooking(journeyID, guestName, guestEmail string, passengers []PassengerDraft, appURL, paymentMethod string) ([]CreatedTicket, string, error) {
+	return CreateGuestBookingWithClass(journeyID, guestName, guestEmail, passengers, appURL, paymentMethod, "")
+}
+
+// CreateGuestBookingWithClass creates a guest booking with optional class selection for bateau
+func CreateGuestBookingWithClass(journeyID, guestName, guestEmail string, passengers []PassengerDraft, appURL, paymentMethod, classID string) ([]CreatedTicket, string, error) {
 	tx, err := DB.Beginx()
 	if err != nil {
 		return nil, "", err
 	}
 	defer tx.Rollback()
 
+	// Seats are given by the bot, not chosen: replace those sold since they were given
+	if err := ensureFreeSeats(tx, journeyID, classID, passengers); err != nil {
+		return nil, "", err
+	}
+	tickets, ref, err := createGuestBookingTx(tx, journeyID, guestName, guestEmail, passengers, appURL, paymentMethod, classID)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, "", err
+	}
+	return tickets, ref, nil
+}
+
+// createGuestBookingTx creates the booking and its tickets in the caller's transaction.
+func createGuestBookingTx(tx *sqlx.Tx, journeyID, guestName, guestEmail string, passengers []PassengerDraft, appURL, paymentMethod, classID string) ([]CreatedTicket, string, error) {
 	var journey models.Journey
 	if err := tx.Get(&journey, `SELECT * FROM journeys WHERE id=$1 FOR UPDATE`, journeyID); err != nil {
 		return nil, "", err
 	}
 
+	// Get vehicle type
+	vehicleType := journey.VehicleType
+	if vehicleType == "" {
+		var bus models.Bus
+		tx.Get(&bus, `SELECT vehicle_type FROM buses WHERE id=$1`, journey.BusID)
+		vehicleType = bus.VehicleType
+	}
+
+	// For bateau, validate class_id and get class price
+	var pricePerSeat float64
+	var destination string
+	if vehicleType == "bateau" {
+		if classID == "" {
+			return nil, "", fmt.Errorf("class_id is required for bateau journeys")
+		}
+		class, err := models.JourneyClass(tx, journeyID, classID)
+		if err != nil {
+			return nil, "", fmt.Errorf("classe invalide ou indisponible")
+		}
+		if class.AvailableSeats < len(passengers) {
+			return nil, "", fmt.Errorf("places insuffisantes dans cette classe (disponible: %d)", class.AvailableSeats)
+		}
+		pricePerSeat = class.Price
+		tx.Get(&destination, `SELECT destination FROM routes WHERE id=$1`, journey.RouteID)
+	} else {
+		// Bus/moto: use route base price
+		tx.Get(&pricePerSeat, `SELECT base_price FROM routes WHERE id=$1`, journey.RouteID)
+		tx.Get(&destination, `SELECT destination FROM routes WHERE id=$1`, journey.RouteID)
+	}
+
+	// Check seat availability
 	for _, p := range passengers {
 		var count int
 		tx.Get(&count, `SELECT COUNT(*) FROM tickets WHERE journey_id=$1 AND seat_number=$2 AND status IN ('active', 'checked_in')`, journeyID, p.SeatNumber)
@@ -187,11 +267,7 @@ func CreateGuestBooking(journeyID, guestName, guestEmail string, passengers []Pa
 		}
 	}
 
-	var basePrice float64
-	tx.Get(&basePrice, `SELECT base_price FROM routes WHERE id=$1`, journey.RouteID)
-	var destination string
-	tx.Get(&destination, `SELECT destination FROM routes WHERE id=$1`, journey.RouteID)
-	totalAmount := basePrice * float64(len(passengers))
+	totalAmount := pricePerSeat * float64(len(passengers))
 
 	bookingRef, err := utils.GenerateReference()
 	if err != nil {
@@ -228,9 +304,9 @@ func CreateGuestBooking(journeyID, guestName, guestEmail string, passengers []Pa
 		expiry := time.Now().Add(7 * 24 * time.Hour)
 
 		_, err = tx.Exec(`
-			INSERT INTO tickets (booking_id, journey_id, seat_number, passenger_name, passenger_phone, price, qr_token, download_token, download_token_expires_at, payment_validated)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-			bookingID, journeyID, p.SeatNumber, p.Name, models.NullString(p.Phone), basePrice, qrToken, tok, expiry, false,
+			INSERT INTO tickets (booking_id, journey_id, seat_number, passenger_name, passenger_phone, price, qr_token, download_token, download_token_expires_at, payment_validated, class_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			bookingID, journeyID, p.SeatNumber, p.Name, models.NullString(p.Phone), pricePerSeat, qrToken, tok, expiry, false, models.NullString(classID),
 		)
 		if err != nil {
 			return nil, "", err
@@ -242,15 +318,11 @@ func CreateGuestBooking(journeyID, guestName, guestEmail string, passengers []Pa
 			SeatNumber:     p.SeatNumber,
 			PassengerName:  p.Name,
 			PassengerPhone: p.Phone,
-			Price:          basePrice,
+			Price:          pricePerSeat,
 			DownloadURL:    fmt.Sprintf("%s/tickets/download/%s", appURL, tok),
 			QRToken:        qrToken,
 			DownloadToken:  tok,
 		})
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, "", err
 	}
 
 	return tickets, bookingRef, nil

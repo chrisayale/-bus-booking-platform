@@ -28,6 +28,7 @@ type GuestCheckoutRequest struct {
 	GuestEmail string            `json:"guest_email" binding:"required"`
 	GuestName  string            `json:"guest_name" binding:"required"`
 	Seats      []models.BookSeat `json:"seats" binding:"required,min=1"`
+	ClassID    *string           `json:"class_id"` // required for bateau
 }
 
 func (h *GuestHandler) GuestCheckout(c *gin.Context) {
@@ -52,7 +53,28 @@ func (h *GuestHandler) GuestCheckout(c *gin.Context) {
 		return
 	}
 
-	// Check seat availability
+	// For bateau, validate class selection and calculate price from class
+	var totalAmount float64
+	var classPrice float64
+	var classID *string
+
+	if journey.VehicleType == "bateau" {
+		class, ok := selectBoatClass(c, tx, journey.ID, req.ClassID, req.Seats)
+		if !ok {
+			return
+		}
+		classID = &class.ID
+		classPrice = class.Price
+		totalAmount = classPrice * float64(len(req.Seats))
+	} else {
+		// For bus/moto, use route base_price
+		var basePrice float64
+		tx.Get(&basePrice, `SELECT base_price FROM routes WHERE id=$1`, journey.RouteID)
+		totalAmount = basePrice * float64(len(req.Seats))
+		classPrice = basePrice
+	}
+
+	// Check that each seat is still free
 	for _, seat := range req.Seats {
 		var count int
 		tx.Get(&count, `
@@ -63,11 +85,6 @@ func (h *GuestHandler) GuestCheckout(c *gin.Context) {
 			return
 		}
 	}
-
-	// Calculate price
-	var basePrice float64
-	tx.Get(&basePrice, `SELECT base_price FROM routes WHERE id=$1`, journey.RouteID)
-	totalAmount := basePrice * float64(len(req.Seats))
 
 	// Fetch route details for email
 	var route models.Route
@@ -115,13 +132,14 @@ func (h *GuestHandler) GuestCheckout(c *gin.Context) {
 		var ticket models.Ticket
 		err = tx.QueryRowx(`
 			INSERT INTO tickets (booking_id, journey_id, seat_number, passenger_name, passenger_phone,
-				boarding_stop_id, dropoff_stop_id, price, qr_token, download_token, download_token_expires_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)            RETURNING id, booking_id, journey_id, seat_number, passenger_name,passenger_phone,
-                boarding_stop_id, dropoff_stop_id, price, qr_token, status, created_at, updated_at`,
+				boarding_stop_id, dropoff_stop_id, price, qr_token, download_token, download_token_expires_at, class_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			RETURNING id, booking_id, journey_id, seat_number, passenger_name,passenger_phone,
+                boarding_stop_id, dropoff_stop_id, price, qr_token, status, created_at, updated_at, class_id`,
 			booking.ID, req.JourneyID, seat.SeatNumber, seat.PassengerName,
 			models.NullString(seat.PassengerPhone),
 			models.NullString(seat.BoardingStopID), models.NullString(seat.DropoffStopID),
-			basePrice, qrToken, tok, expiry,
+			classPrice, qrToken, tok, expiry, classID,
 		).StructScan(&ticket)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create ticket"})
@@ -136,7 +154,7 @@ func (h *GuestHandler) GuestCheckout(c *gin.Context) {
 			Time:          journey.DepartureTime,
 			Origin:        route.Origin,
 			Destination:   route.Destination,
-			Price:         fmt.Sprintf("%.0f", basePrice),
+			Price:         fmt.Sprintf("%.0f", classPrice),
 		})
 	}
 

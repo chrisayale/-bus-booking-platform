@@ -4,7 +4,7 @@ import { useDispatch, useSelector } from "react-redux"
 import { useTranslate } from "../../hooks/useTranslate"
 import { searchTrips, setSelectedJourney } from "../../store/bookingSlice"
 import type { AppDispatch, RootState } from "../../store"
-import { Search as SearchIcon, MapPin, Calendar, Clock, ArrowRight, Bus, Compass } from "lucide-react"
+import { Search as SearchIcon, MapPin, Calendar, Clock, ArrowRight, Bus, Compass, Bike, Anchor } from "lucide-react"
 
 export default function Search() {
   const { t } = useTranslate()
@@ -118,12 +118,30 @@ export default function Search() {
                   <div className="flex items-center gap-4 mt-1 text-sm text-gray-500">
                     <span className="flex items-center gap-1"><Clock className="h-3 w-3 text-travel-400" /> {j.departure_time}</span>
                     <span className="flex items-center gap-1"><Bus className="h-3 w-3 text-travel-400" /> {j.bus?.registration_number || "—"}</span>
+                    {j.vehicle_type && (
+                      <span className="flex items-center gap-1 px-2 py-0.5 bg-gray-100 rounded-full text-xs">
+                        {j.vehicle_type === "bateau" && <Anchor className="h-3 w-3" />}
+                        {j.vehicle_type === "moto" && <Bike className="h-3 w-3" />}
+                        {j.vehicle_type === "bus" && <Bus className="h-3 w-3" />}
+                        <span className="capitalize">{j.vehicle_type}</span>
+                      </span>
+                    )}
                   </div>
+                  {j.vehicle_type === "bateau" && (j.bus?.classes?.length ?? 0) > 0 && (
+                    <div className="flex flex-wrap gap-2 mt-2">
+                      {j.bus!.classes!.map((cls) => (
+                        <span key={cls.id} className={`px-2 py-1 rounded-lg text-xs border ${cls.available_seats > 0 ? "bg-purple-50 border-purple-100 text-purple-800" : "bg-gray-50 border-gray-200 text-gray-400"}`}>
+                          {cls.name} <strong>{cls.available_seats > 0 ? `${cls.price} USD` : t("booking.soldOut")}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="text-right flex items-center gap-4 flex-wrap">
                 <div>
-                  <p className="text-2xl font-bold text-gradient">{j.route?.base_price || "—"} USD</p>
+                  {(j.bus?.classes?.length ?? 0) > 1 && <p className="text-xs text-gray-400">{t("search.from")}</p>}
+                  <p className="text-2xl font-bold text-gradient">{(j.vehicle_type === "bateau" && j.bus?.classes?.[0]?.price) || j.route?.base_price || "—"} USD</p>
                   <p className="text-xs text-gray-400">{j.bus?.available_seats ?? "?"} {t("search.seatsLeft")}</p>
                 </div>
                 <button onClick={() => handleBook(j)}

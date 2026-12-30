@@ -2,6 +2,7 @@ package payments
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -82,17 +83,8 @@ func NewFlexPayProvider() *FlexPayProvider {
 		merchant = "KIVUGC"
 	}
 
-	// DIAGNOSTIC DU TOKEN : Affiche des infos dans les logs pour analyser le format
 	if auth == "" {
 		log.Println("[FLEXPAY] ATTENTION: La variable FLEXPAY_AUTHORIZATION est vide !")
-	} else {
-		parts := strings.Split(auth, ".")
-		maskedAuth := auth
-		if len(auth) > 10 {
-			maskedAuth = auth[:5] + "..." + auth[len(auth)-5:]
-		}
-		log.Printf("[FLEXPAY] Token chargé -> Longueur: %d | Nombre de parties (séparées par des points): %d | Valeur masquée: %s\n",
-			len(auth), len(parts), maskedAuth)
 	}
 
 	return &FlexPayProvider{
@@ -101,6 +93,21 @@ func NewFlexPayProvider() *FlexPayProvider {
 		Merchant:      merchant,
 		httpClient:    &http.Client{Timeout: 300 * time.Second},
 	}
+}
+
+// redact returns a FlexPay response as text without the merchant token, for logs and errors.
+func (p *FlexPayProvider) redact(body []byte) string {
+	text := string(body)
+	for _, token := range []string{p.Authorization, os.Getenv("FLEXPAY_TOKEN")} {
+		token = strings.TrimSpace(token)
+		if len(token) > 7 && strings.EqualFold(token[:7], "bearer ") {
+			token = strings.TrimSpace(token[7:])
+		}
+		if token != "" {
+			text = strings.ReplaceAll(text, token, "***")
+		}
+	}
+	return text
 }
 
 // 1. Paiement Mobile Money (Push USSD)
@@ -122,9 +129,9 @@ func (p *FlexPayProvider) CreateMobilePayment(req MobilePaymentRequest) (*Paymen
 		return nil, err
 	}
 
-	// Log the exact URL and JSON payload being sent to FlexPay
+	// Never log the payload or the headers: they carry the FlexPay token
 	log.Printf("[FLEXPAY] Calling URL: %s", endpoint)
-	log.Printf("[FLEXPAY] JSON payload: %s", string(data))
+	log.Printf("[FLEXPAY] Request: reference=%s amount=%s currency=%s", req.Reference, req.Amount, req.Currency)
 
 	httpReq, err := http.NewRequest("POST", endpoint, bytes.NewReader(data))
 	if err != nil {
@@ -140,20 +147,14 @@ func (p *FlexPayProvider) CreateMobilePayment(req MobilePaymentRequest) (*Paymen
 	}
 	httpReq.Header.Set("Authorization", authHeader)
 
-	// Log request headers for debugging
-	log.Printf("[FLEXPAY] Request Headers: Content-Type=%s, Authorization=%s",
-		httpReq.Header.Get("Content-Type"),
-		httpReq.Header.Get("Authorization"))
-
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	// Log response status and headers for debugging
+	// Log response status for debugging
 	log.Printf("[FLEXPAY] Response Status: %d", resp.StatusCode)
-	log.Printf("[FLEXPAY] Response Headers: %v", resp.Header)
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -161,11 +162,11 @@ func (p *FlexPayProvider) CreateMobilePayment(req MobilePaymentRequest) (*Paymen
 	}
 
 	// Log the raw response body from FlexPay for debugging
-	log.Printf("[FLEXPAY] Raw response body: %q", string(respBody)) // Using %q to show empty string clearly
+	log.Printf("[FLEXPAY] Raw response body: %q", p.redact(respBody)) // Using %q to show empty string clearly
 
 	var result PaymentResponse
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("réponse FlexPay invalide: %s", string(respBody))
+		return nil, fmt.Errorf("réponse FlexPay invalide: %s", p.redact(respBody))
 	}
 
 	return &result, nil
@@ -176,7 +177,10 @@ func (p *FlexPayProvider) CheckOrderStatus(orderNumber string) (*CheckPaymentRes
 	// For check requests, use the dedicated backend endpoint for status checks
 	endpoint := fmt.Sprintf("https://backend.flexpay.cd/api/rest/v1/check/%s", orderNumber)
 
-	httpReq, err := http.NewRequest("GET", endpoint, nil)
+	// Status checks must answer quickly: they run inside the callback and the worker
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	httpReq, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -190,20 +194,14 @@ func (p *FlexPayProvider) CheckOrderStatus(orderNumber string) (*CheckPaymentRes
 	}
 	httpReq.Header.Set("Authorization", authHeader)
 
-	// Log request headers for debugging
-	log.Printf("[FLEXPAY] Request Headers: Content-Type=%s, Authorization=%s",
-		httpReq.Header.Get("Content-Type"),
-		httpReq.Header.Get("Authorization"))
-
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	// Log response status and headers for debugging
+	// Log response status for debugging
 	log.Printf("[FLEXPAY] Response Status: %d", resp.StatusCode)
-	log.Printf("[FLEXPAY] Response Headers: %v", resp.Header)
 
 	if resp.StatusCode == http.StatusNotFound {
 		// Return a synthetic response indicating transaction still pending (status 2)
@@ -231,14 +229,14 @@ func (p *FlexPayProvider) CheckOrderStatus(orderNumber string) (*CheckPaymentRes
 	}
 
 	// Log the raw response body from FlexPay for debugging
-	log.Printf("[FLEXPAY] Raw response body for CheckOrderStatus request (orderNumber=%s): %q", orderNumber, string(respBody)) // Using %q to show empty string clearly
+	log.Printf("[FLEXPAY] Raw response body for CheckOrderStatus request (orderNumber=%s): %q", orderNumber, p.redact(respBody)) // Using %q to show empty string clearly
 
 	var result CheckPaymentResponse
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("réponse FlexPay invalide: %s", string(respBody))
+		return nil, fmt.Errorf("réponse FlexPay invalide: %s", p.redact(respBody))
 	}
 	if result.Transaction == nil {
-		return nil, fmt.Errorf("FlexPay response missing transaction: %s", string(respBody))
+		return nil, fmt.Errorf("FlexPay response missing transaction: %s", p.redact(respBody))
 	}
 
 	return &result, nil
@@ -273,9 +271,9 @@ func (p *FlexPayProvider) CreateCardPayment(req CardPaymentRequest) (*PaymentRes
 		return nil, err
 	}
 
-	// Log the exact URL and JSON payload being sent to FlexPay
+	// Never log the payload or the headers: they carry the FlexPay token
 	log.Printf("[FLEXPAY] Calling URL: %s", cardEndpoint)
-	log.Printf("[FLEXPAY] JSON payload: %s", string(data))
+	log.Printf("[FLEXPAY] Request: reference=%s amount=%s currency=%s", req.Reference, req.Amount, req.Currency)
 
 	httpReq, err := http.NewRequest("POST", cardEndpoint, bytes.NewReader(data))
 	if err != nil {
@@ -286,20 +284,14 @@ func (p *FlexPayProvider) CreateCardPayment(req CardPaymentRequest) (*PaymentRes
 	httpReq.Header.Set("Accept", "application/json")
 	// Note: Authorization is now in the JSON body, not in headers for V2 card endpoint
 
-	// Log request headers for debugging
-	log.Printf("[FLEXPAY] Request Headers: Content-Type=%s, Accept=%s",
-		httpReq.Header.Get("Content-Type"),
-		httpReq.Header.Get("Accept"))
-
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	// Log response status and headers for debugging
+	// Log response status for debugging
 	log.Printf("[FLEXPAY] Response Status: %d", resp.StatusCode)
-	log.Printf("[FLEXPAY] Response Headers: %v", resp.Header)
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -307,11 +299,11 @@ func (p *FlexPayProvider) CreateCardPayment(req CardPaymentRequest) (*PaymentRes
 	}
 
 	// Log the raw response body from FlexPay for debugging
-	log.Printf("[FLEXPAY] Raw response body: %q", string(respBody)) // Using %q to show empty string clearly
+	log.Printf("[FLEXPAY] Raw response body: %q", p.redact(respBody)) // Using %q to show empty string clearly
 
 	var result PaymentResponse
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("réponse FlexPay invalide: %s", string(respBody))
+		return nil, fmt.Errorf("réponse FlexPay invalide: %s", p.redact(respBody))
 	}
 
 	return &result, nil

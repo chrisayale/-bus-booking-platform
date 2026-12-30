@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"github.com/bus-booking/BE-bus-booking-platform/internal/models"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -11,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bus-booking/BE-bus-booking-platform/internal/utils"
 	"github.com/jmoiron/sqlx"
 	qrcodegen "github.com/skip2/go-qrcode"
 	"github.com/tuotoo/qrcode"
@@ -106,11 +106,11 @@ func verifyControllerPINWithSender(sender types.JID, pin string) *controllerPINR
 	normalizedRealPhone := strings.TrimPrefix(realPhone, "+")
 
 	// Log the real phone vs LID session for debugging
-	log.Printf("[PIN_AUTH] Real Phone: %s, LID Session: %s, PIN: %s", normalizedRealPhone, rawUser, pin)
+	log.Printf("[PIN_AUTH] Real Phone: %s, LID Session: %s", normalizedRealPhone, rawUser)
 
 	// STRATEGY 1: Real phone (sender_pn) + PIN match (PRIMARY)
 	// Uses the actual phone number from WhatsApp's LID resolution
-	log.Printf("[PIN_AUTH] Strategy 1: Real phone + PIN - SELECT ... WHERE (REPLACE(phone,'+','')=$1 OR RIGHT(REGEXP_REPLACE(phone,'\\D','','g'),9)=RIGHT($1,9)) AND pin=$2 AND is_active=true AND role IN ('controller','agent')", normalizedRealPhone, pin)
+	log.Println("[PIN_AUTH] Strategy 1: Real phone + PIN")
 	err := DB.Get(&res, `
 		SELECT
 			u.id AS user_id,
@@ -134,7 +134,7 @@ func verifyControllerPINWithSender(sender types.JID, pin string) *controllerPINR
 
 	// STRATEGY 2: PIN-only match (FALLBACK - does not depend on phone number)
 	// Allows controllers to authenticate from any device/number using just their PIN
-	log.Printf("[PIN_AUTH] Strategy 2: PIN-only query - SELECT ... WHERE pin='%s' AND is_active=true AND role IN ('controller','agent')", pin)
+	log.Println("[PIN_AUTH] Strategy 2: PIN-only query")
 	err = DB.Get(&res, `
 		SELECT
 			u.id AS user_id,
@@ -162,7 +162,7 @@ func verifyControllerPINWithSender(sender types.JID, pin string) *controllerPINR
 	}, lidNormalized)
 
 	if len(lidDigitsOnly) >= 9 {
-		log.Printf("[PIN_AUTH] Strategy 3: LID exact match - SELECT ... WHERE pin='%s' AND REPLACE(phone,'+','')='%s'", pin, lidDigitsOnly)
+		log.Println("[PIN_AUTH] Strategy 3: LID exact match")
 		err = DB.Get(&res, `
 			SELECT
 				u.id AS user_id,
@@ -184,7 +184,7 @@ func verifyControllerPINWithSender(sender types.JID, pin string) *controllerPINR
 	// STRATEGY 4: LID suffix match (last 9 digits)
 	if len(lidDigitsOnly) >= 9 {
 		suffix := lidDigitsOnly[len(lidDigitsOnly)-9:]
-		log.Printf("[PIN_AUTH] Strategy 4: LID suffix match (last 9 digits=%s) - SELECT ... WHERE pin='%s' AND REPLACE(phone,'+','') LIKE '%%%s'", suffix, pin, suffix)
+		log.Println("[PIN_AUTH] Strategy 4: LID suffix match")
 		err = DB.Get(&res, `
 			SELECT
 				u.id AS user_id,
@@ -203,7 +203,7 @@ func verifyControllerPINWithSender(sender types.JID, pin string) *controllerPINR
 		log.Printf("[PIN_AUTH] ✗ Strategy 4 FAILED: %v", err)
 	}
 
-	log.Printf("[PIN_AUTH] All strategies failed for realPhone=%s, sender=%s, pin=%s", normalizedRealPhone, rawUser, pin)
+	log.Printf("[PIN_AUTH] All strategies failed for realPhone=%s, sender=%s", normalizedRealPhone, rawUser)
 	return nil
 }
 
@@ -212,10 +212,10 @@ func verifyControllerPIN(phone string, pin string) *controllerPINResult {
 	var res controllerPINResult
 	normalizedPhone := strings.TrimPrefix(phone, "+")
 
-	log.Printf("[PIN_AUTH_LEGACY] Starting PIN verification for phone=%s, pin=%s", phone, pin)
+	log.Printf("[PIN_AUTH_LEGACY] Starting PIN verification for phone=%s", phone)
 
 	// STRATEGY 1: PIN-only match (PRIMARY)
-	log.Printf("[PIN_AUTH_LEGACY] Strategy 1: PIN-only query - SELECT ... WHERE pin='%s' AND is_active=true AND role IN ('controller','agent')", pin)
+	log.Println("[PIN_AUTH_LEGACY] Strategy 1: PIN-only query")
 	err := DB.Get(&res, `
 		SELECT
 			u.id AS user_id,
@@ -233,7 +233,7 @@ func verifyControllerPIN(phone string, pin string) *controllerPINResult {
 	log.Printf("[PIN_AUTH_LEGACY] ✗ Strategy 1 FAILED: %v", err)
 
 	// STRATEGY 2: Exact phone + PIN match
-	log.Printf("[PIN_AUTH_LEGACY] Strategy 2: Exact phone match - SELECT ... WHERE pin='%s' AND REPLACE(phone,'+','')='%s'", pin, normalizedPhone)
+	log.Println("[PIN_AUTH_LEGACY] Strategy 2: Exact phone match")
 	err = DB.Get(&res, `
 		SELECT
 			u.id AS user_id,
@@ -251,7 +251,7 @@ func verifyControllerPIN(phone string, pin string) *controllerPINResult {
 	}
 	log.Printf("[PIN_AUTH_LEGACY] ✗ Strategy 2 FAILED: %v", err)
 
-	log.Printf("[PIN_AUTH_LEGACY] All strategies failed for phone=%s, pin=%s", phone, pin)
+	log.Printf("[PIN_AUTH_LEGACY] All strategies failed for phone=%s", phone)
 	return nil
 }
 
@@ -261,10 +261,10 @@ func verifyControllerPINByPin(phone string, pin string) *controllerPINResult {
 	// Normalize phone number (remove leading + if present)
 	normalizedPhone := strings.TrimPrefix(phone, "+")
 
-	log.Printf("[PIN_AUTH_BYPIN] Starting PIN verification for phone=%s, pin=%s", phone, pin)
+	log.Printf("[PIN_AUTH_BYPIN] Starting PIN verification for phone=%s", phone)
 
 	// STRATEGY 1: PIN-only match (PRIMARY)
-	log.Printf("[PIN_AUTH_BYPIN] Strategy 1: PIN-only query - SELECT ... WHERE pin='%s' AND is_active=true AND role IN ('controller','agent')", pin)
+	log.Println("[PIN_AUTH_BYPIN] Strategy 1: PIN-only query")
 	err := DB.Get(&res, `
 		SELECT
 			u.id AS user_id,
@@ -282,7 +282,7 @@ func verifyControllerPINByPin(phone string, pin string) *controllerPINResult {
 	log.Printf("[PIN_AUTH_BYPIN] ✗ Strategy 1 FAILED: %v", err)
 
 	// STRATEGY 2: Exact phone + PIN match
-	log.Printf("[PIN_AUTH_BYPIN] Strategy 2: Exact phone match - SELECT ... WHERE pin='%s' AND REPLACE(phone,'+','')='%s'", pin, normalizedPhone)
+	log.Println("[PIN_AUTH_BYPIN] Strategy 2: Exact phone match")
 	err = DB.Get(&res, `
 		SELECT
 			u.id AS user_id,
@@ -300,7 +300,7 @@ func verifyControllerPINByPin(phone string, pin string) *controllerPINResult {
 	}
 	log.Printf("[PIN_AUTH_BYPIN] ✗ Strategy 2 FAILED: %v", err)
 
-	log.Printf("[PIN_AUTH_BYPIN] All strategies failed for phone=%s, pin=%s", phone, pin)
+	log.Printf("[PIN_AUTH_BYPIN] All strategies failed for phone=%s", phone)
 	return nil
 }
 
@@ -349,6 +349,11 @@ func getPromptForStep(s *Session) string {
 			return formatPaginatedResults(s)
 		}
 		return "🔢 Tapez le numéro du voyage choisi."
+	case StepClassChoice:
+		if len(s.SelectedJourney.Classes) > 0 {
+			return formatClassChoice(s.SelectedJourney.Classes)
+		}
+		return "🔢 Tapez le numéro du voyage choisi."
 	case StepSeatsCount:
 		return "💺 Combien de sièges voulez-vous réserver ?"
 	case StepPassengerName:
@@ -375,19 +380,12 @@ func getPromptForStep(s *Session) string {
 		return "📱 Entrez le numéro de téléphone pour Mobile Money (format : 243XXXXXXXXX) :"
 	case StepPaymentProcessing:
 		// Compute amount and phone number for display
-		baseAmountUSD := s.SelectedJourney.Price * float64(len(s.Passengers))
-		var totalAmount float64
-		var paymentNumber string
-		if s.Currency == "CDF" {
-			rate, err := utils.GetCurrentExchangeRate(DB)
-			if err != nil {
-				log.Printf("Error getting exchange rate: %v, using default 2850", err)
-				rate = 2850
-			}
-			totalAmount = baseAmountUSD * rate
-		} else {
-			totalAmount = baseAmountUSD
+		totalAmount, currency, err := amountDue(s.SelectedJourney.Price, len(s.Passengers), s.Currency)
+		if err != nil {
+			log.Printf("[ERROR] Montant à payer : %v", err)
+			return "❌ Impossible de calculer le montant à payer. Tapez *menu* pour réessayer."
 		}
+		var paymentNumber string
 		if s.PaymentPhone != "" {
 			paymentNumber = s.PaymentPhone
 		} else {
@@ -397,22 +395,15 @@ func getPromptForStep(s *Session) string {
 				paymentNumber = s.UserPhone // fallback
 			}
 		}
-		return fmt.Sprintf("💳 CONFIRMATION DU PAIEMENT\n\n• Montant : %.2f %s\n• Numéro de paiement : %s\n\nVoulez-vous valider le paiement ?\n\n1️⃣ Oui (Lancer le paiement)\n2️⃣ Non (Annuler)", totalAmount, s.Currency, paymentNumber)
+		return fmt.Sprintf("💳 CONFIRMATION DU PAIEMENT\n\n• Montant : %.2f %s\n• Numéro de paiement : %s\n\nVoulez-vous valider le paiement ?\n\n1️⃣ Oui (Lancer le paiement)\n2️⃣ Non (Annuler)", totalAmount, currency, paymentNumber)
 	case StepPaymentProcessingWait:
 		return "⏳ Traitement en cours...\nVeuillez patienter pendant que nous contactons le service de paiement."
 	case StepPaymentCompleted:
 		// Compute amount for display
-		baseAmountUSD := s.SelectedJourney.Price * float64(len(s.Passengers))
-		var totalAmount float64
-		if s.Currency == "CDF" {
-			rate, err := utils.GetCurrentExchangeRate(DB)
-			if err != nil {
-				log.Printf("Error getting exchange rate: %v, using default 2850", err)
-				rate = 2850
-			}
-			totalAmount = baseAmountUSD * rate
-		} else {
-			totalAmount = baseAmountUSD
+		totalAmount, currency, err := amountDue(s.SelectedJourney.Price, len(s.Passengers), s.Currency)
+		if err != nil {
+			log.Printf("[ERROR] Montant à payer : %v", err)
+			return "❌ Impossible de calculer le montant à payer. Tapez *menu* pour réessayer."
 		}
 		// Get payment number for display
 		var paymentNumber string
@@ -425,7 +416,7 @@ func getPromptForStep(s *Session) string {
 				paymentNumber = s.UserPhone // fallback
 			}
 		}
-		return fmt.Sprintf("📱 Un message USSD de confirmation de %.2f %s vient d'être envoyé sur le numéro %s.\n🔒 Veuillez saisir votre code PIN Mobile Money sur votre téléphone pour valider.\n⏳ Une fois validé, vous recevrez votre billet ici automatiquement !", totalAmount, s.Currency, paymentNumber)
+		return fmt.Sprintf("📱 Un message USSD de confirmation de %.2f %s vient d'être envoyé sur le numéro %s.\n🔒 Veuillez saisir votre code PIN Mobile Money sur votre téléphone pour valider.\n⏳ Une fois validé, vous recevrez votre billet ici automatiquement !", totalAmount, currency, paymentNumber)
 	case StepAgencyChoice:
 		return formatAgencyList(s)
 	case StepAgencyMenu:
@@ -644,7 +635,7 @@ func RegisterHandlers() {
 				// Log text content if available
 				text := extractText(v)
 				if text != "" {
-					log.Printf("[WHATSAPP-DEBUG] Extracted text: %q", text)
+					log.Printf("[WHATSAPP-DEBUG] Extracted text: %d characters", len(text))
 				}
 			} else {
 				log.Printf("[WHATSAPP-DEBUG] Message is nil!")
@@ -720,7 +711,7 @@ Tapez directement les **6 à 10 caractères de la référence** du billet (ex: B
 
 		// QR code decoded successfully, process as text input
 		text := strings.TrimSpace(qrContent)
-		log.Printf("QR code decoded successfully for %s: %q", phone, text)
+		log.Printf("QR code decoded successfully for %s (%d characters)", phone, len(text))
 		reply := process(phone, session, text, sender)
 		saveSession(phone, session)
 		SendText(sender, reply)
@@ -734,7 +725,8 @@ Tapez directement les **6 à 10 caractères de la référence** du billet (ex: B
 		return
 	}
 
-	log.Printf("Handling message for phone %s, current step %s, text: %q", phone, session.Step, text)
+	// Never log the text itself: it can be an agent PIN
+	log.Printf("Handling message for phone %s, current step %s, text: %d characters", phone, session.Step, len(text))
 
 	reply := process(phone, session, text, sender)
 	saveSession(phone, session)
@@ -753,7 +745,7 @@ func process(phone string, s *Session, text string, sender types.JID) string {
 		s.Data = make(map[string]interface{})
 	}
 
-	log.Printf("Processing message for phone %s, current step %s, text: %q", phone, s.Step, text)
+	log.Printf("Processing message for phone %s, current step %s, text: %d characters", phone, s.Step, len(text))
 
 	// Ensure Client is available
 	if Client == nil {
@@ -1042,15 +1034,47 @@ func process(phone string, s *Session, text string, sender types.JID) string {
 		s.SelectedJourneyID = selected.ID
 		s.SelectedJourney = selected
 		s.PreviousStep = s.Step
-		s.Step = StepSeatsCount
+
+		// For bateau, go to class selection step first
+		s.SelectedClassID = ""
+		if selected.VehicleType == "bateau" {
+			if len(selected.Classes) == 0 {
+				return "❌ Aucune classe n'est en vente sur ce bateau. Choisissez un autre voyage ou tapez *menu*."
+			}
+			s.Step = StepClassChoice
+		} else {
+			s.Step = StepSeatsCount
+		}
 		// Reset pagination for next time
 		s.VoyagePage = 0
+		return getPromptForStep(s)
+
+	case StepClassChoice:
+		// Handle class selection for bateau
+		trimmed := strings.TrimSpace(text)
+		choice, err := strconv.Atoi(trimmed)
+		if err != nil || choice < 1 || choice > len(s.SelectedJourney.Classes) {
+			// Show class options again
+			return formatClassChoice(s.SelectedJourney.Classes)
+		}
+		selectedClass := s.SelectedJourney.Classes[choice-1]
+		if selectedClass.AvailableSeats <= 0 {
+			return "❌ Cette classe est complète.\n\n" + formatClassChoice(s.SelectedJourney.Classes)
+		}
+		s.SelectedClassID = selectedClass.ID
+		s.SelectedClass = selectedClass
+		s.SelectedJourney.Price = selectedClass.Price
+		s.PreviousStep = s.Step
+		s.Step = StepSeatsCount
 		return getPromptForStep(s)
 
 	case StepSeatsCount:
 		n, err := strconv.Atoi(text)
 		if err != nil || n < 1 || n > 10 {
 			return "Entrez un nombre valide de sièges (entre 1 et 10)."
+		}
+		if err := checkSeatsAvailable(s.SelectedJourneyID, s.SelectedClassID, n); err != nil {
+			return "❌ Réservation impossible : " + err.Error() + ".\nEntrez un autre nombre de sièges ou tapez *menu*."
 		}
 		s.SeatsNeeded = n
 		s.Passengers = make([]PassengerDraft, 0, n)
@@ -1104,8 +1128,18 @@ func process(phone string, s *Session, text string, sender types.JID) string {
 			resetSession(phone)
 			return "Réservation annulée. Tapez *menu* pour recommencer."
 		}
-		bookedSeats, _ := GetBookedSeats(s.SelectedJourneyID)
-		assignSeats(s.Passengers, bookedSeats)
+		if s.SelectedJourney.VehicleType == "bateau" {
+			class, err := models.JourneyClass(DB, s.SelectedJourneyID, s.SelectedClassID)
+			if err != nil || len(class.FreeSeats) < len(s.Passengers) {
+				return "❌ Il n'y a plus assez de places dans cette classe. Tapez *menu* pour recommencer."
+			}
+			for i := range s.Passengers {
+				s.Passengers[i].SeatNumber = class.FreeSeats[i]
+			}
+		} else {
+			bookedSeats, _ := GetBookedSeats(s.SelectedJourneyID)
+			assignSeats(s.Passengers, bookedSeats)
+		}
 		s.PreviousStep = s.Step
 		s.Step = StepPaymentMethodChoice
 		return getPromptForStep(s)
@@ -1117,7 +1151,13 @@ func process(phone string, s *Session, text string, sender types.JID) string {
 			guestName := s.Passengers[0].Name
 			guestEmail := fmt.Sprintf("whatsapp+%s@ayaletrans.local", phone)
 
-			tickets, ref, err := CreateGuestBooking(s.SelectedJourneyID, guestName, guestEmail, s.Passengers, AppURL, "cash")
+			// Use class_id for bateau journeys
+			classID := ""
+			if s.SelectedJourney.VehicleType == "bateau" {
+				classID = s.SelectedClassID
+			}
+
+			tickets, ref, err := CreateGuestBookingWithClass(s.SelectedJourneyID, guestName, guestEmail, s.Passengers, AppURL, "cash", classID)
 			if err != nil {
 				if s.NotificationSent {
 					resetSession(phone)
@@ -1135,15 +1175,7 @@ func process(phone string, s *Session, text string, sender types.JID) string {
 				sendTicketCard(sender, ref, s.SelectedJourney, tickets[i])
 			}
 
-			baseAmountUSD := s.SelectedJourney.Price * float64(len(s.Passengers))
-			totalAmountUSD := baseAmountUSD
-			rate, err := utils.GetCurrentExchangeRate(DB)
-			if err != nil {
-				log.Printf("Error getting exchange rate: %v, using default 2850", err)
-				rate = 2850
-			}
-			totalAmountCDF := baseAmountUSD * rate
-			cashMsg := fmt.Sprintf("✅ Votre réservation est confirmée ! Votre carte de billet a été générée ci-dessus.\n\n💰 Montant total à payer : %.2f USD / %.2f CDF\n\n💰 Paiement en attente : Veuillez effectuer le paiement cash au guichet avant le départ pour valider définitivement votre billet.\n🎫 Montrez ce billet à l'embarquement.\n💡 Note : Les passagers payant par Mobile Money ou Carte sont priorit�res sur les places disponibles.", totalAmountUSD, totalAmountCDF)
+			cashMsg := fmt.Sprintf("✅ Votre réservation est confirmée ! Votre carte de billet a été générée ci-dessus.\n\n💰 Montant total à payer : %s\n\n💰 Paiement en attente : Veuillez effectuer le paiement cash au guichet avant le départ pour valider définitivement votre billet.\n🎫 Montrez ce billet à l'embarquement.\n💡 Note : Les passagers payant par Mobile Money ou Carte sont priorit�res sur les places disponibles.", formatPrice(s.SelectedJourney.Price*float64(len(s.Passengers))))
 
 			if s.NotificationSent {
 				resetSession(phone)
@@ -1249,10 +1281,10 @@ func process(phone string, s *Session, text string, sender types.JID) string {
 			switch s.PaymentMethod {
 			case "mobile":
 				// For mobile money, we need to determine the phone number to use
-				redirectURL, reference, err = InitiateMobileMoneyPayment(s.SelectedJourneyID, s.SelectedJourney, s.Passengers, paymentPhone, s.UserPhone, s.Currency, sender.String())
+				redirectURL, reference, err = InitiateMobileMoneyPayment(s.SelectedJourneyID, s.SelectedJourney, s.Passengers, paymentPhone, s.UserPhone, s.Currency, sender.String(), s.SelectedClassID)
 			case "card":
 				// For card payment
-				redirectURL, reference, err = InitiateOnlinePayment(s.SelectedJourneyID, s.SelectedJourney, s.Passengers, s.UserPhone, s.Currency, sender.String(), s.UserPhone)
+				redirectURL, reference, err = InitiateOnlinePayment(s.SelectedJourneyID, s.SelectedJourney, s.Passengers, s.UserPhone, s.Currency, sender.String(), s.UserPhone, s.SelectedClassID)
 			default:
 				err = fmt.Errorf("unknown payment method")
 			}
@@ -1316,11 +1348,11 @@ func process(phone string, s *Session, text string, sender types.JID) string {
 				}
 			}
 			// Initiate mobile money payment
-			redirectURL, reference, err = InitiateMobileMoneyPayment(s.SelectedJourneyID, s.SelectedJourney, s.Passengers, paymentPhone, s.UserPhone, s.Currency, sender.String())
+			redirectURL, reference, err = InitiateMobileMoneyPayment(s.SelectedJourneyID, s.SelectedJourney, s.Passengers, paymentPhone, s.UserPhone, s.Currency, sender.String(), s.SelectedClassID)
 		case "card":
 			// For card payment
 			// Initiate online payment
-			redirectURL, reference, err = InitiateOnlinePayment(s.SelectedJourneyID, s.SelectedJourney, s.Passengers, s.UserPhone, s.Currency, sender.String(), s.UserPhone)
+			redirectURL, reference, err = InitiateOnlinePayment(s.SelectedJourneyID, s.SelectedJourney, s.Passengers, s.UserPhone, s.Currency, sender.String(), s.UserPhone, s.SelectedClassID)
 		default:
 			if s.NotificationSent {
 				resetSession(phone)
@@ -1729,7 +1761,17 @@ func process(phone string, s *Session, text string, sender types.JID) string {
 		s.SelectedJourneyID = selected.ID
 		s.SelectedJourney = selected
 		s.PreviousStep = s.Step
-		s.Step = StepSeatsCount
+
+		// For bateau, go to class selection step first
+		s.SelectedClassID = ""
+		if selected.VehicleType == "bateau" {
+			if len(selected.Classes) == 0 {
+				return "❌ Aucune classe n'est en vente sur ce bateau. Choisissez un autre voyage ou tapez *menu*."
+			}
+			s.Step = StepClassChoice
+		} else {
+			s.Step = StepSeatsCount
+		}
 		// Reset pagination for next time
 		s.VoyagePage = 0
 		return getPromptForStep(s)
@@ -1860,7 +1902,7 @@ func process(phone string, s *Session, text string, sender types.JID) string {
 		// Verify the PIN using the sender JID with flexible matching
 		result := verifyControllerPINWithSender(sender, pin)
 		if result == nil {
-			log.Printf("Authentification agent/contrôleur échouée pour l'expéditeur %s et le PIN %s", sender.User, pin)
+			log.Printf("Authentification agent/contrôleur échouée pour l'expéditeur %s", sender.User)
 			return "❌ Code PIN incorrect ou numéro non autorisé. Tapez *menu* pour recommencer."
 		}
 
@@ -1900,7 +1942,7 @@ func process(phone string, s *Session, text string, sender types.JID) string {
 		// This handles LID, phone numbers, and other identifier formats dynamically
 		result := verifyControllerPINWithSender(sender, pin)
 		if result == nil {
-			log.Printf("Authentification agent/contrôleur échouée pour l'expéditeur %s et le PIN %s", sender.User, pin)
+			log.Printf("Authentification agent/contrôleur échouée pour l'expéditeur %s", sender.User)
 			return "❌ Code PIN incorrect ou numéro non autorisé. Veuillez réessayer ou tapez *menu* pour annuler."
 		}
 
@@ -4068,7 +4110,8 @@ func decodeQRCode(imageData []byte) (string, error) {
 }
 
 func SendText(to types.JID, text string) {
-	log.Printf("[INFO] Sending WhatsApp message to %s: %s", to, text)
+	// Never log the text itself: welcome messages contain the PIN
+	log.Printf("[INFO] Sending WhatsApp message to %s (%d characters)", to, len(text))
 	msg := buildTextMessage(text)
 	if _, err := Client.SendMessage(context.Background(), to, msg); err != nil {
 		log.Printf("[ERROR] Failed to send WhatsApp message to %s: %v", to, err)
@@ -4258,14 +4301,13 @@ func formatPaginatedResults(s *Session) string {
 		departTimeFormatted := formatTime(r.Time)
 		arriveTimeFormatted := formatTime(r.ArrivalTime)
 		duration := calculateDuration(r.Time, r.ArrivalTime)
-		priceCDF := r.Price * 2850
 
-		b.WriteString(fmt.Sprintf("%s %s → %s\n• Agence : %s\n• 🚀 Départ : %s à %s\n• 🏁 Arrivée : %s à %s\n• ⏱️ Durée estimée : %s\n• 💰 Prix : %.0f USD / %.0f CDF\n\n",
+		b.WriteString(fmt.Sprintf("%s %s → %s\n• Agence : %s\n• 🚀 Départ : %s à %s\n• 🏁 Arrivée : %s à %s\n• ⏱️ Durée estimée : %s\n• 💰 Prix : %s\n\n",
 			numberEmoji(globalNum), r.Origin, r.Destination, r.AgencyName,
 			departDateFormatted, departTimeFormatted,
 			arriveDateFormatted, arriveTimeFormatted,
 			duration,
-			r.Price, priceCDF))
+			journeyPriceLabel(r)))
 	}
 
 	// Add navigation options with fixed numeric codes
@@ -4284,6 +4326,17 @@ func formatPaginatedResults(s *Session) string {
 	return b.String()
 }
 
+func formatClassChoice(classes []ClassInfo) string {
+	var b strings.Builder
+	b.WriteString("🚤 *Choisissez une classe pour ce bateau* :\n\n")
+	for i, c := range classes {
+		b.WriteString(fmt.Sprintf("%s %s\n• 💰 Prix : %s\n• 💺 Places disponibles : %d\n\n",
+			numberEmoji(i+1), c.Name, formatPrice(c.Price), c.AvailableSeats))
+	}
+	b.WriteString("Tapez le numéro de la classe choisie.")
+	return b.String()
+}
+
 func formatResults(results []JourneyResult) string {
 	var b strings.Builder
 	b.WriteString("🚌 Liste des voyages disponibles :\n\n")
@@ -4293,14 +4346,13 @@ func formatResults(results []JourneyResult) string {
 		departTimeFormatted := formatTime(r.Time)
 		arriveTimeFormatted := formatTime(r.ArrivalTime)
 		duration := calculateDuration(r.Time, r.ArrivalTime)
-		priceCDF := r.Price * 2850
 
-		b.WriteString(fmt.Sprintf("%s %s → %s\n• Agence : %s\n• 🚀 Départ : %s à %s\n• 🏁 Arrivée : %s à %s\n• ⏱️ Durée estimée : %s\n• 💰 Prix : %.0f USD / %.0f CDF\n\n",
+		b.WriteString(fmt.Sprintf("%s %s → %s\n• Agence : %s\n• 🚀 Départ : %s à %s\n• 🏁 Arrivée : %s à %s\n• ⏱️ Durée estimée : %s\n• 💰 Prix : %s\n\n",
 			numberEmoji(i+1), r.Origin, r.Destination, r.AgencyName,
 			departDateFormatted, departTimeFormatted,
 			arriveDateFormatted, arriveTimeFormatted,
 			duration,
-			r.Price, priceCDF))
+			journeyPriceLabel(r)))
 	}
 	b.WriteString("Tapez le numéro du voyage choisi.")
 	return b.String()
@@ -4312,10 +4364,7 @@ func buildConfirmSummary(s *Session) string {
 	for _, p := range s.Passengers {
 		b.WriteString(fmt.Sprintf("- %s (%s)\n", p.Name, valueOr(p.Phone, "sans téléphone")))
 	}
-	baseAmountUSD := s.SelectedJourney.Price * float64(len(s.Passengers))
-	totalAmountUSD := baseAmountUSD
-	totalAmountCDF := baseAmountUSD * 2850
-	b.WriteString(fmt.Sprintf("\nMontant total à payer : %.2f USD / %.2f CDF\n\n", totalAmountUSD, totalAmountCDF))
+	b.WriteString(fmt.Sprintf("\nMontant total à payer : %s\n\n", formatPrice(s.SelectedJourney.Price*float64(len(s.Passengers)))))
 	b.WriteString("\nConfirmez-vous la réservation ? (oui/non)")
 	return b.String()
 }
