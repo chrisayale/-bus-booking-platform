@@ -11,7 +11,9 @@ import (
 	_ "github.com/lib/pq"
 	qrcode "github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
@@ -27,7 +29,14 @@ func GetCurrentQR() []byte {
 	return currentQR
 }
 
+// setCurrentQR sets the QR code to scan, or none.
 func setCurrentQR(code string) {
+	if code == "" {
+		qrMutex.Lock()
+		currentQR = nil
+		qrMutex.Unlock()
+		return
+	}
 	png, err := qrcode.Encode(code, qrcode.Medium, 400)
 	if err != nil {
 		log.Printf("[WHATSAPP-INIT] ❌ Failed to encode QR code to PNG: %v", err)
@@ -64,100 +73,137 @@ func renderQRCodeTerminal(code string) string {
 `, strings.ReplaceAll(code, "\n", "\n║  "))
 }
 
+// container holds the WhatsApp sessions, in the application's database.
+var container *sqlstore.Container
+
+const pairingRetryDelay = 5 * time.Second
+
+// Connect takes up the saved WhatsApp session, so that a restart needs no new QR code.
+// Without one, it shows QR codes until a phone is linked.
 func Connect(databaseURL string) (err error) {
-	// Panic recovery to capture any unexpected panics into InitError
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("[WHATSAPP-INIT] ❌ PANIC recovered in Connect: %v", r)
-			InitError = fmt.Errorf("panic in Connect: %v", r)
-			err = InitError
+			err = fmt.Errorf("panic in Connect: %v", r)
+		}
+		InitError = err
+	}()
+
+	dbURL := addPgBouncerParams(databaseURL)
+	log.Printf("[WHATSAPP-INIT] Connecting to database: %s", maskDatabaseURL(dbURL))
+	container, err = sqlstore.New(context.Background(), "postgres", dbURL, waLog.Stdout("Database", "INFO", true))
+	if err != nil {
+		return fmt.Errorf("sqlstore.New failed: %w", err)
+	}
+
+	devices, err := container.GetAllDevices(context.Background())
+	if err != nil {
+		return fmt.Errorf("saved WhatsApp sessions are unreadable: %w", err)
+	}
+	device := chooseDevice(devices)
+	if device == nil {
+		go pair()
+		return nil
+	}
+
+	log.Printf("[WHATSAPP-INIT] Saved session found, reconnecting as %s", device.ID)
+	client := newClient(device)
+	client.InitialAutoReconnect = true // the network may not be ready yet
+	if err := client.Connect(); err != nil {
+		return fmt.Errorf("reconnection failed: %w", err)
+	}
+	return nil
+}
+
+// chooseDevice returns the session to take up, or nil when a phone must be linked.
+// Versions that paired at every start left one session for each: WhatsApp numbers them
+// upwards, so the last one is the highest. Between several phone numbers nothing tells
+// which one is in use, so the choice is left to the next pairing.
+func chooseDevice(devices []*store.Device) *store.Device {
+	var last *store.Device
+	for _, device := range devices {
+		if device.ID == nil {
+			continue
+		}
+		if last != nil && device.ID.User != last.ID.User {
+			log.Printf("[WHATSAPP-INIT] ⚠️ Sessions of several phone numbers are saved: scan the QR code with the right one")
+			return nil
+		}
+		if last == nil || device.ID.Device > last.ID.Device {
+			last = device
+		}
+	}
+	return last
+}
+
+func newClient(device *store.Device) *whatsmeow.Client {
+	client := whatsmeow.NewClient(device, waLog.Stdout("Client", "INFO", true))
+	Client = client
+	RegisterHandlers()
+	registerConnectionStateHandlers(client)
+	return client
+}
+
+// pair shows QR codes until a phone is linked.
+func pair() {
+	for !pairOnce() {
+		time.Sleep(pairingRetryDelay)
+	}
+}
+
+func pairOnce() (linked bool) {
+	defer setCurrentQR("")
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[WHATSAPP-INIT] ❌ PANIC while pairing: %v", r)
 		}
 	}()
 
-	log.Println("[WHATSAPP-INIT] Démarrage du client WhatsMeow...")
-
-	dbLog := waLog.Stdout("Database", "INFO", true)
-
-	// Fix for PgBouncer/Neon pooler: add statement_cache_mode=describe to prevent
-	// "unnamed prepared statement does not exist" errors with lib/pq driver
-	// Only adds parameter for pooled connections (Neon, PgBouncer, pooler)
-	dbURL := addPgBouncerParams(databaseURL)
-
-	log.Printf("[WHATSAPP-DEBUG] Initialisation du SQL store...")
-	log.Printf("[WHATSAPP-DEBUG] URL de connexion finale (avec PgBouncer param): %s", maskDatabaseURL(dbURL))
-	log.Printf("[WHATSAPP-INIT] 🔗 Connecting to database: %s", maskDatabaseURL(dbURL))
-	container, err := sqlstore.New(context.Background(), "postgres", dbURL, dbLog)
+	client := newClient(container.NewDevice())
+	codes, err := client.GetQRChannel(context.Background())
+	if err == nil {
+		err = client.Connect()
+	}
 	if err != nil {
-		log.Printf("[WHATSAPP-INIT] ❌ Failed to create SQL store: %v", err)
-		InitError = fmt.Errorf("sqlstore.New failed: %w", err)
-		return InitError
+		log.Printf("[WHATSAPP-INIT] ❌ Pairing could not start: %v", err)
+		InitError = fmt.Errorf("pairing could not start: %w", err)
+		return false
 	}
-	log.Println("[WHATSAPP-DEBUG] SQL store créé, instanciation du client NewClient...")
+	InitError = nil
 
-	// Clear the wa_devices table directly using raw SQL to avoid nil ID issues
-	// This ensures a clean slate for device store creation
-	if DB != nil {
-		log.Println("[WHATSAPP-INIT] 🧹 Clearing wa_devices table to ensure clean device store creation...")
-		if _, err := DB.Exec("DELETE FROM wa_devices"); err != nil {
-			log.Printf("[WHATSAPP-INIT] ⚠️ Failed to clear wa_devices table (may not exist yet): %v", err)
-		} else {
-			log.Println("[WHATSAPP-INIT] ✓ wa_devices table cleared successfully")
+	for evt := range codes {
+		switch evt.Event {
+		case whatsmeow.QRChannelEventCode:
+			log.Printf("[WHATSAPP-INIT] 📱 New QR code: open /api/whatsapp/qr to scan it")
+			log.Print(renderQRCodeTerminal(evt.Code))
+			setCurrentQR(evt.Code)
+		case whatsmeow.QRChannelSuccess.Event:
+			log.Printf("[WHATSAPP-INIT] ✅ WhatsApp linked as %s", client.Store.ID)
+			forgetOtherDevices(*client.Store.ID)
+			return true
+		default:
+			log.Printf("[WHATSAPP-INIT] Pairing ended (%s), new QR code in a moment", evt.Event)
 		}
-	} else {
-		log.Println("[WHATSAPP-INIT] ⚠️ DB not initialized, skipping wa_devices table clearing")
 	}
+	client.Disconnect()
+	return false
+}
 
-	// Always create a fresh device store since we cleared the table
-	// This avoids issues with whatsmeow returning devices with nil ID
-	log.Println("[WHATSAPP-INIT] 🔄 Creating fresh device store (session not preserved due to nil ID issues)...")
-	deviceStore := container.NewDevice()
-	if deviceStore == nil {
-		InitError = fmt.Errorf("failed to create new device store")
-		return InitError
+// forgetOtherDevices removes the sessions replaced by a new pairing, so that the next
+// start takes up the right one.
+func forgetOtherDevices(current types.JID) {
+	devices, err := container.GetAllDevices(context.Background())
+	if err != nil {
+		log.Printf("[WHATSAPP-INIT] ⚠️ Old sessions unreadable: %v", err)
+		return
 	}
-	// NOTE: Do NOT call PutDevice here - the device gets its JID during pairing
-	// whatsmeow will automatically save the device after successful QR pairing
-	log.Println("[WHATSAPP-INIT] ✓ New device store created (will be saved after pairing)")
-
-	// SAFETY CHECK: Ensure deviceStore is not nil
-	if deviceStore == nil {
-		log.Printf("[WHATSAPP-INIT] ❌ CRITICAL: deviceStore is nil after retrieval!")
-		InitError = fmt.Errorf("deviceStore is nil")
-		return InitError
+	for _, device := range devices {
+		if device.ID == nil || *device.ID == current {
+			continue
+		}
+		if err := container.DeleteDevice(context.Background(), device); err != nil {
+			log.Printf("[WHATSAPP-INIT] ⚠️ Old session %s not removed: %v", device.ID, err)
+		}
 	}
-	log.Printf("[WHATSAPP-DEBUG] deviceStore validated (JID will be assigned after pairing)")
-
-	// INSTANTIATE CLIENT IMMEDIATELY - always available globally
-	log.Printf("[WHATSAPP-DEBUG] Création du clientLog...")
-	clientLog := waLog.Stdout("Client", "INFO", true)
-	if clientLog == nil {
-		log.Printf("[WHATSAPP-INIT] ❌ CRITICAL: clientLog is nil!")
-		InitError = fmt.Errorf("clientLog is nil")
-		return InitError
-	}
-	log.Printf("[WHATSAPP-DEBUG] clientLog created successfully")
-
-	log.Printf("[WHATSAPP-DEBUG] Appel whatsmeow.NewClient()...")
-	Client = whatsmeow.NewClient(deviceStore, clientLog)
-	if Client == nil {
-		log.Printf("[WHATSAPP-INIT] ❌ CRITICAL: whatsmeow.NewClient returned nil!")
-		InitError = fmt.Errorf("whatsmeow.NewClient returned nil")
-		return InitError
-	}
-	log.Printf("[WHATSAPP-INIT] ✓ WhatsMeow client created and stored in global variable")
-
-	// CRITICAL: Register event handlers BEFORE connecting
-	RegisterHandlers()
-	log.Printf("[WHATSAPP] Event handlers registered")
-
-	// Register connection state event handlers for diagnostics
-	registerConnectionStateHandlers()
-
-	// Start fresh pairing with QR code generation
-	log.Println("[WHATSAPP-INIT] 🔄 Starting fresh WhatsApp pairing with QR code...")
-	startNewPairing()
-	log.Println("[WHATSAPP-INIT] ✓ startNewPairing initiated in background")
-	return nil
 }
 
 // maskDatabaseURL masks the password in database URL for logging
@@ -173,89 +219,6 @@ func maskDatabaseURL(url string) string {
 		}
 	}
 	return url
-}
-
-// startNewPairing initiates a fresh WhatsApp pairing flow with QR code display
-// Runs in a goroutine so Connect() returns immediately while pairing continues in background
-func startNewPairing() {
-	log.Println("[WHATSAPP-INIT] 🔄 Starting fresh WhatsApp pairing...")
-	log.Println("[WHATSAPP-INIT] Waiting for QR code scan...")
-
-	// 1. FIRST: Get QR channel (must be called before Connect())
-	log.Printf("[WHATSAPP-DEBUG] Récupération du canal GetQRChannel...")
-	qrChan, err := Client.GetQRChannel(context.Background())
-	if err != nil {
-		log.Printf("[WHATSAPP-INIT] ❌ Failed to get QR channel: %v", err)
-		InitError = fmt.Errorf("GetQRChannel failed: %w", err)
-		return
-	}
-
-	// 2. THEN: Start connection (this blocks until QR is needed or connected)
-	log.Printf("[WHATSAPP-DEBUG] Appel de Client.Connect()...")
-	err = Client.Connect()
-	log.Printf("[WHATSAPP-DEBUG] Client.Connect() terminé, err = %v", err)
-	if err != nil {
-		log.Printf("[WHATSAPP-INIT] ❌ Failed to connect: %v", err)
-		InitError = fmt.Errorf("Client.Connect() failed: %w", err)
-		return
-	}
-
-	log.Println("[WHATSAPP-INIT] ✓ Client connection initiated, waiting for QR channel...")
-
-	// 3. Process QR events in background goroutine
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				log.Printf("[WHATSAPP-INIT] ❌ PANIC in QR event handler: %v", r)
-				InitError = fmt.Errorf("panic in QR event handler: %v", r)
-			}
-		}()
-		for evt := range qrChan {
-			log.Printf("[WHATSAPP-DEBUG] Événement QR reçu: type=%s", evt.Event)
-			if evt.Event == "code" {
-				log.Printf("[WHATSAPP-INIT] 📱 Nouveau QR code WhatsApp généré!")
-				log.Printf("[WHATSAPP-INIT] 📱 Ouvrez /api/whatsapp/qr pour voir le QR code en image")
-
-				// Display QR code in terminal as ASCII/ANSI
-				qrDisplay := renderQRCodeTerminal(evt.Code)
-				log.Printf("%s", qrDisplay)
-
-				setCurrentQR(evt.Code)
-				log.Printf("[WHATSAPP-INIT] ✓ QR code stored and ready for scanning")
-			} else if evt.Event == "success" {
-				log.Printf("[WHATSAPP-INIT] ✅ WhatsApp connected successfully! JID: %s", Client.Store.ID.User)
-			} else if evt.Event == "timeout" {
-				log.Printf("[WHATSAPP-INIT] ⏱️ QR code timed out, restarting pairing...")
-				// Restart pairing after a short delay
-				go func() {
-					time.Sleep(5 * time.Second)
-					log.Println("[WHATSAPP-INIT] 🔄 Restarting pairing after timeout...")
-					startNewPairing()
-				}()
-			} else {
-				log.Printf("[WHATSAPP-INIT] Statut de connexion: %s", evt.Event)
-			}
-		}
-		// Channel closed - this happens on timeout or error
-		log.Println("[WHATSAPP-INIT] QR channel closed, pairing session ended")
-	}()
-}
-
-// clearDeviceStore removes the existing device from the database to force new pairing
-func clearDeviceStore(container *sqlstore.Container) error {
-	ctx := context.Background()
-	devices, err := container.GetAllDevices(ctx)
-	if err != nil {
-		return err
-	}
-	for _, device := range devices {
-		if err := container.DeleteDevice(ctx, device); err != nil {
-			log.Printf("[WHATSAPP-INIT] ⚠️ Failed to delete device %s: %v", device.ID, err)
-		} else {
-			log.Printf("[WHATSAPP-INIT] ✓ Deleted device from store: %s", device.ID)
-		}
-	}
-	return nil
 }
 
 // addPgBouncerParams adds PgBouncer/Neon-compatible parameters to the PostgreSQL connection string
@@ -292,17 +255,22 @@ func addPgBouncerParams(dbURL string) string {
 	return dbURL + "?" + params
 }
 
-// registerConnectionStateHandlers registers handlers for connection state events
-// to log Disconnected, ConnectFailure, and LoggedOut events for diagnostics
-func registerConnectionStateHandlers() {
-	Client.AddEventHandler(func(evt interface{}) {
+// registerConnectionStateHandlers logs the connection changes, and starts a new pairing
+// when the phone unlinks the bot.
+func registerConnectionStateHandlers(client *whatsmeow.Client) {
+	client.AddEventHandler(func(evt interface{}) {
 		switch v := evt.(type) {
+		case *events.Connected:
+			log.Printf("[WHATSAPP-CONNECTION] ✅ CONNECTED")
 		case *events.Disconnected:
 			log.Printf("[WHATSAPP-CONNECTION] ❌ DISCONNECTED: Websocket closed by server")
 		case *events.ConnectFailure:
 			log.Printf("[WHATSAPP-CONNECTION] ❌ CONNECT FAILURE: Reason=%v, Message=%s", v.Reason, v.Message)
+		case *events.StreamReplaced:
+			log.Printf("[WHATSAPP-CONNECTION] ❌ REPLACED: this session was opened by another server")
 		case *events.LoggedOut:
-			log.Printf("[WHATSAPP-CONNECTION] 🚪 LOGGED OUT: OnConnect=%v, Reason=%v", v.OnConnect, v.Reason)
+			log.Printf("[WHATSAPP-CONNECTION] 🚪 LOGGED OUT: OnConnect=%v, Reason=%v. A new QR code must be scanned", v.OnConnect, v.Reason)
+			go pair()
 		}
 	})
 }

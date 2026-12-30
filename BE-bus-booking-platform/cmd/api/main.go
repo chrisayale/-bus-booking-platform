@@ -67,7 +67,7 @@ func main() {
         if err := whatsapp.Connect(dbURL); err != nil {
             log.Printf("[WHATSAPP-INIT] ❌ Erreur d'initialisation : %v", err)
         } else {
-            log.Println("[WHATSAPP-INIT] ✅ WhatsApp connection established successfully")
+            log.Println("[WHATSAPP-INIT] ✅ WhatsApp started")
         }
     }()
 
@@ -144,6 +144,10 @@ func main() {
     r.GET("/api/whatsapp/qr", func(c *gin.Context) {
         qr := whatsapp.GetCurrentQR()
         client := whatsapp.Client
+        if qr == nil && client != nil && client.Store.ID != nil {
+            c.JSON(http.StatusOK, gin.H{"message": "WhatsApp is already linked, no QR code to scan", "connected": client.IsLoggedIn()})
+            return
+        }
         if qr == nil {
             initErrMsg := "Initialization in progress or exited silently"
             if whatsapp.InitError != nil {
