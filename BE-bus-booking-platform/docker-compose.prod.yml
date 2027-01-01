@@ -9,6 +9,9 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile
       - caddy_data:/data
       - caddy_config:/config
+    environment:
+      # Checked by the Caddyfile before showing the WhatsApp QR code
+      QR_TOKEN: ${QR_TOKEN:?missing in .env}
     restart: unless-stopped
     networks:
       - guv-network
@@ -17,7 +20,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?missing in .env}
       POSTGRES_DB: bus_booking
     volumes:
       - /opt/guv/data/postgres:/var/lib/postgresql/data
@@ -39,7 +42,7 @@ services:
     environment:
       PORT: "8080"
       DATABASE_URL: "postgres://postgres:${POSTGRES_PASSWORD}@db:5432/bus_booking?sslmode=disable"
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?missing in .env}
       ENVIRONMENT: "production"
       # WhatsApp session persistence
       WHATSAPP_STORE_PATH: "/opt/guv/data/whatsapp"
