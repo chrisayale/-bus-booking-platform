@@ -35,7 +35,7 @@ export default function Revenue() {
     setError(null)
     try {
       const data = await api.get<RevenueReport>(
-        `/analytics/revenue?start_date=${startDate}&end_date=${endDate}`
+        `/analytics/report?start_date=${startDate}&end_date=${endDate}`
       )
       setReport(data)
     } catch (err) {
@@ -55,7 +55,7 @@ export default function Revenue() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold">Revenus</h1>
-        <p className="text-gray-500 text-sm mt-1">Revenu combiné et par bus sur une période donnée</p>
+        <p className="text-gray-500 text-sm mt-1">Argent encaissé, au total et par bus, selon la date de départ. Les billets à payer ne sont pas comptés.</p>
       </div>
 
       <div className="flex flex-wrap items-end gap-3 bg-white p-4 rounded-xl border border-gray-200">
@@ -124,7 +124,7 @@ export default function Revenue() {
                       </div>
                       <div>
                         <p className="text-sm font-medium text-gray-900">{b.registration_number}</p>
-                        <p className="text-xs text-gray-500">{b.ticket_count} billet(s)</p>
+                        <p className="text-xs text-gray-500">{b.ticket_count} billet(s) payé(s)</p>
                       </div>
                     </div>
                     <p className="text-lg font-bold text-gray-900">{b.revenue.toFixed(2)} USD</p>

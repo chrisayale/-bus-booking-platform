@@ -23,6 +23,9 @@ nul
 test.json
 *.test.json
 
+# WhatsApp pairing codes: whoever scans one links a device to the account
+whatsapp-qr.*
+
 # Local Claude Code worktrees
 .claude/
 
