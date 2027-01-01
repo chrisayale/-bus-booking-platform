@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bus-booking/BE-bus-booking-platform/internal/payments"
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 	"go.mau.fi/whatsmeow/types"
@@ -433,7 +434,7 @@ func processControllerBooking(s *Session, text string) string {
 	}
 
 	if pay {
-		if err := takeCash(tx, b); err != nil {
+		if err := payments.RecordCash(tx, b.ID, b.Reference, b.amount()); err != nil {
 			return controllerFailure(err)
 		}
 	}
@@ -467,24 +468,6 @@ func processControllerBooking(s *Session, text string) string {
 func controllerFailure(err error) string {
 	log.Printf("[CONTROLLER] Opération impossible : %v", err)
 	return "❌ L'opération a échoué, rien n'a été enregistré. Réessayez."
-}
-
-// takeCash records the payment of the whole booking.
-func takeCash(tx *sqlx.Tx, b *controllerBooking) error {
-	if _, err := tx.Exec(`UPDATE bookings SET status = 'confirmed', payment_method = 'cash', updated_at = NOW() WHERE id = $1`, b.ID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`
-		INSERT INTO payments (reference, amount, currency, payment_method, status, description, booking_reference)
-		VALUES ($1, $2, 'USD', 'CASH', 'SUCCESS', 'Paiement espèces au guichet', $3)
-		ON CONFLICT (reference) DO UPDATE SET amount = EXCLUDED.amount, status = 'SUCCESS', updated_at = NOW()`,
-		b.Reference+"_cash", b.amount(), b.Reference); err != nil {
-		return err
-	}
-	_, err := tx.Exec(`
-		UPDATE tickets SET payment_validated = TRUE, updated_at = NOW()
-		WHERE booking_id = $1 AND status NOT IN ('cancelled', 'refunded')`, b.ID)
-	return err
 }
 
 // notifyCashReceived writes once to each phone number of the booking.

@@ -211,7 +211,7 @@ function TicketCard({
 }) {
   const { t } = useTranslate()
   const isActive = ticket.status === "active" || ticket.status === "checked_in"
-  const canCancel = (ticket.status === "active" || ticket.status === "checked_in" || ticket.status === "missed") && booking.status === "confirmed"
+  const canCancel = (ticket.status === "active" || ticket.status === "checked_in" || ticket.status === "missed") && (booking.status === "confirmed" || booking.status === "pending")
 
   const journey = ticket.journey
   const route = journey?.route

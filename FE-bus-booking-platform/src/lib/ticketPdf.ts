@@ -222,7 +222,9 @@ export async function downloadTicketPdf(data: TicketDownloadData, mode: "downloa
   doc.setFont("helvetica", "normal")
   doc.setFontSize(7)
   doc.setTextColor(slate500[0], slate500[1], slate500[2])
-  doc.text("PRICE", margin, infoY)
+  const unpaid = booking.status === "pending"
+  if (unpaid) doc.setTextColor(180, 83, 9)
+  doc.text(unpaid ? "TO PAY / À PAYER" : "PRICE", margin, infoY)
 
   // Price amount
   doc.setFont("helvetica", "bold")

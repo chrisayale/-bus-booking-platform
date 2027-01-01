@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bus-booking/BE-bus-booking-platform/internal/models"
+	"github.com/bus-booking/BE-bus-booking-platform/internal/payments"
 	"github.com/bus-booking/BE-bus-booking-platform/internal/services"
 	"github.com/bus-booking/BE-bus-booking-platform/internal/utils"
 	"github.com/bus-booking/BE-bus-booking-platform/internal/whatsapp"
@@ -1131,6 +1132,9 @@ func (h *B2BHandler) ScanTicket(c *gin.Context) {
 	case "cancelled":
 		c.JSON(http.StatusBadRequest, gin.H{"error": "ticket is cancelled"})
 		return
+	case "refunded":
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ticket is refunded"})
+		return
 	}
 
 	// Check if journey already departed (support both "HH:MM:SS" and "HH:MM" formats)
@@ -1148,19 +1152,77 @@ func (h *B2BHandler) ScanTicket(c *gin.Context) {
 		}
 	}
 
-	// Mark as checked in
-	_, err = h.DB.Exec(`UPDATE tickets SET status='checked_in', checked_in_at=NOW(), updated_at=NOW() WHERE id=$1`, ticket.ID)
+	tx, err := h.DB.Beginx()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to check in ticket"})
+		respondError(c, "check in ticket", err)
 		return
 	}
+	defer tx.Rollback()
 
-	c.JSON(http.StatusOK, gin.H{
+	// Lock the booking: two agents must not both take the money
+	var booking struct {
+		Reference     string  `db:"booking_reference"`
+		Status        string  `db:"status"`
+		PaymentMethod string  `db:"payment_method"`
+		Amount        float64 `db:"amount"`
+	}
+	if err := tx.Get(&booking, `
+		SELECT booking_reference, status, COALESCE(payment_method, '') AS payment_method,
+			(SELECT COALESCE(SUM(price), 0) FROM tickets
+				WHERE booking_id = b.id AND status NOT IN ('cancelled', 'refunded')) AS amount
+		FROM bookings b WHERE id = $1 FOR UPDATE`, ticket.BookingID); err != nil {
+		respondError(c, "check in ticket", err)
+		return
+	}
+	paidNow := booking.Status == "pending"
+	if paidNow && !req.PaymentReceived {
+		c.JSON(http.StatusPaymentRequired, gin.H{
+			"error":             fmt.Sprintf("ticket not paid: %.2f USD to collect", booking.Amount),
+			"payment_required":  true,
+			"amount_due":        booking.Amount,
+			"booking_reference": booking.Reference,
+			"passenger":         ticket.PassengerName,
+			"seat":              ticket.SeatNumber,
+		})
+		return
+	}
+	if paidNow {
+		if err := payments.RecordCash(tx, ticket.BookingID, booking.Reference, booking.Amount); err != nil {
+			respondError(c, "record the payment", err)
+			return
+		}
+	}
+
+	// Mark as checked in, unless someone just did or the passenger just cancelled
+	result, err := tx.Exec(`UPDATE tickets SET status='checked_in', checked_in_at=NOW(), updated_at=NOW() WHERE id=$1 AND status='active'`, ticket.ID)
+	if err != nil {
+		respondError(c, "check in ticket", err)
+		return
+	}
+	if rows, _ := result.RowsAffected(); rows == 0 {
+		c.JSON(http.StatusConflict, gin.H{"error": "ticket already scanned or cancelled"})
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		respondError(c, "check in ticket", err)
+		return
+	}
+	if paidNow {
+		log.Printf("ScanTicket: user %s collected %.2f USD for booking %s", userID, booking.Amount, booking.Reference)
+	}
+
+	response := gin.H{
 		"message":   "check-in successful",
 		"passenger": ticket.PassengerName,
 		"seat":      ticket.SeatNumber,
 		"status":    "checked_in",
-	})
+		// Website bookings made before payments were tracked: nobody knows if they are paid
+		"payment_unknown": booking.Status == "confirmed" && booking.PaymentMethod == "",
+	}
+	if paidNow {
+		response["amount_collected"] = booking.Amount
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 // ======================== CLASS MANAGEMENT (for bateau) ========================
@@ -1168,20 +1230,6 @@ func (h *B2BHandler) ScanTicket(c *gin.Context) {
 func (h *B2BHandler) CreateClass(c *gin.Context) {
 	busID := c.Param("busId")
 	orgID := c.GetString("org_id")
-
-	// Verify bus belongs to this org
-	var bus models.Bus
-	err := h.DB.Get(&bus, `SELECT * FROM buses WHERE id=$1 AND organization_id=$2`, busID, orgID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "bus not found"})
-		return
-	}
-
-	// Only allow classes for bateau
-	if bus.VehicleType != "bateau" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "classes can only be created for bateau vehicle type"})
-		return
-	}
 
 	var req models.CreateClassRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1195,14 +1243,16 @@ func (h *B2BHandler) CreateClass(c *gin.Context) {
 	}
 
 	var class models.Class
-	err = h.DB.QueryRowx(`
-		INSERT INTO classes (bus_id, name, price, available_seats, seat_configuration)
-		VALUES ($1, $2, $3, $4, $5::jsonb)
-		RETURNING id, bus_id, name, price, available_seats, seat_configuration, is_active, created_at, updated_at`,
-		busID, req.Name, req.Price, req.AvailableSeats, seatCfg,
-	).StructScan(&class)
+	err := changeClasses(h.DB, busID, orgID, true, func(tx *sqlx.Tx) error {
+		return tx.QueryRowx(`
+			INSERT INTO classes (bus_id, name, price, available_seats, seat_configuration)
+			VALUES ($1, $2, $3, $4, $5::jsonb)
+			RETURNING id, bus_id, name, price, available_seats, seat_configuration, is_active, created_at, updated_at`,
+			busID, strings.Join(strings.Fields(req.Name), " "), req.Price, req.AvailableSeats, seatCfg,
+		).StructScan(&class)
+	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create class: " + err.Error()})
+		respondClassError(c, "create class", err)
 		return
 	}
 
@@ -1236,14 +1286,6 @@ func (h *B2BHandler) UpdateClass(c *gin.Context) {
 	busID := c.Param("busId")
 	orgID := c.GetString("org_id")
 
-	// Verify bus belongs to this org
-	var count int
-	h.DB.Get(&count, `SELECT COUNT(*) FROM buses WHERE id=$1 AND organization_id=$2`, busID, orgID)
-	if count == 0 {
-		c.JSON(http.StatusNotFound, gin.H{"error": "bus not found"})
-		return
-	}
-
 	var req models.UpdateClassRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -1257,7 +1299,7 @@ func (h *B2BHandler) UpdateClass(c *gin.Context) {
 
 	if req.Name != nil {
 		setParts = append(setParts, fmt.Sprintf("name=$%d", argIdx))
-		args = append(args, *req.Name)
+		args = append(args, strings.Join(strings.Fields(*req.Name), " "))
 		argIdx++
 	}
 	if req.Price != nil {
@@ -1295,14 +1337,22 @@ func (h *B2BHandler) UpdateClass(c *gin.Context) {
 		RETURNING id, bus_id, name, price, available_seats, seat_configuration, is_active, created_at, updated_at`,
 		strings.Join(setParts, ", "), argIdx, argIdx+1)
 
+	if req.Price != nil && *req.Price < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "class price cannot be negative"})
+		return
+	}
+
 	var class models.Class
-	err := h.DB.QueryRowx(query, args...).StructScan(&class)
-	if err != nil {
+	checkLayout := req.Name != nil || req.AvailableSeats != nil || req.IsActive != nil
+	err := changeClasses(h.DB, busID, orgID, checkLayout, func(tx *sqlx.Tx) error {
+		err := tx.QueryRowx(query, args...).StructScan(&class)
 		if err == sql.ErrNoRows {
-			c.JSON(http.StatusNotFound, gin.H{"error": "class not found"})
-			return
+			return errClassNotFound
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update class: " + err.Error()})
+		return err
+	})
+	if err != nil {
+		respondClassError(c, "update class", err)
 		return
 	}
 
@@ -1314,22 +1364,26 @@ func (h *B2BHandler) DeleteClass(c *gin.Context) {
 	busID := c.Param("busId")
 	orgID := c.GetString("org_id")
 
-	// Verify bus belongs to this org
-	var count int
-	h.DB.Get(&count, `SELECT COUNT(*) FROM buses WHERE id=$1 AND organization_id=$2`, busID, orgID)
-	if count == 0 {
-		c.JSON(http.StatusNotFound, gin.H{"error": "bus not found"})
-		return
-	}
-
-	result, err := h.DB.Exec(`DELETE FROM classes WHERE id=$1 AND bus_id=$2`, classID, busID)
+	err := changeClasses(h.DB, busID, orgID, true, func(tx *sqlx.Tx) error {
+		var sold bool
+		if err := tx.Get(&sold, `
+			SELECT EXISTS(SELECT 1 FROM tickets WHERE class_id::text = $1 AND status NOT IN ('cancelled', 'refunded'))`, classID); err != nil {
+			return err
+		}
+		if sold {
+			return inputError{"tickets were sold in this class: take it off sale (is_active=false) instead of deleting it"}
+		}
+		result, err := tx.Exec(`DELETE FROM classes WHERE id::text = $1 AND bus_id = $2`, classID, busID)
+		if err != nil {
+			return err
+		}
+		if rows, _ := result.RowsAffected(); rows == 0 {
+			return errClassNotFound
+		}
+		return nil
+	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete class"})
-		return
-	}
-	rows, _ := result.RowsAffected()
-	if rows == 0 {
-		c.JSON(http.StatusNotFound, gin.H{"error": "class not found"})
+		respondClassError(c, "delete class", err)
 		return
 	}
 

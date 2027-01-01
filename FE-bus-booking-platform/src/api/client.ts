@@ -76,6 +76,18 @@ async function refreshAccessToken(): Promise<string | null> {
   return refreshPromise
 }
 
+// A refusal from the API: its HTTP status and JSON body tell what to do next
+export class ApiError extends Error {
+  status: number
+  data: Record<string, unknown>
+
+  constructor(message: string, status: number, data: Record<string, unknown>) {
+    super(message)
+    this.status = status
+    this.data = data
+  }
+}
+
 export async function apiRequest<T>(
   endpoint: string,
   options: RequestInit = {}
@@ -102,7 +114,7 @@ export async function apiRequest<T>(
 
   if (!res.ok) {
     const error = await res.json().catch(() => ({ error: "Request failed" }))
-    throw new Error(error.error || `HTTP ${res.status}`)
+    throw new ApiError(error.error || `HTTP ${res.status}`, res.status, error)
   }
 
   // Handle empty JSON response

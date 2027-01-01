@@ -248,9 +248,9 @@ func (h *B2CHandler) SearchTrips(c *gin.Context) {
 		WHERE r.origin ILIKE $1
 		  AND r.destination ILIKE $2
 		  AND j.departure_date = $3
-		  AND j.status NOT IN ('cancelled', 'completed')
+		  AND %s
 		  %s
-		ORDER BY j.departure_time`, vehicleTypeFilter)
+		ORDER BY j.departure_time`, journeyOpenSQL, vehicleTypeFilter)
 
 	err := h.DB.Select(&journeys, query, args...)
 	if err != nil {
@@ -369,6 +369,9 @@ func (h *B2CHandler) BookTickets(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "journey not found"})
 		return
 	}
+	if !requireOpenJourney(c, tx, journey.ID) {
+		return
+	}
 
 	// For bateau, validate class selection and calculate price from class
 	var totalAmount float64
@@ -403,7 +406,7 @@ func (h *B2CHandler) BookTickets(c *gin.Context) {
 		}
 	}
 
-	// Create booking
+	// Create booking. Nothing is paid yet: it stays pending until an agent takes the money
 	bookingRef, err := utils.GenerateReference()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate booking reference"})
@@ -411,9 +414,9 @@ func (h *B2CHandler) BookTickets(c *gin.Context) {
 	}
 	var booking models.Booking
 	err = tx.QueryRowx(`
-		INSERT INTO bookings (user_id, booking_reference, guest_email, guest_name, total_amount, status)
-		VALUES ($1, $2, $3, $4, $5, 'confirmed')
-		RETURNING id, user_id, booking_reference, guest_email, guest_name, total_amount, status, created_at, updated_at`,
+		INSERT INTO bookings (user_id, booking_reference, guest_email, guest_name, total_amount, status, payment_method)
+		VALUES ($1, $2, $3, $4, $5, 'pending', 'cash')
+		RETURNING id, user_id, booking_reference, guest_email, guest_name, total_amount, status, payment_method, created_at, updated_at`,
 		models.NullString(userID), bookingRef, req.GuestEmail, req.GuestName, totalAmount,
 	).StructScan(&booking)
 	if err != nil {
@@ -466,7 +469,10 @@ func (h *B2CHandler) BookTickets(c *gin.Context) {
 		booking.Tickets = append(booking.Tickets, ticket)
 	}
 
-	tx.Commit()
+	if err := tx.Commit(); err != nil {
+		respondError(c, "create booking", err)
+		return
+	}
 
 	c.JSON(http.StatusCreated, booking)
 }
@@ -690,7 +696,7 @@ func (h *B2CHandler) CancelBooking(c *gin.Context) {
 		return
 	}
 
-	if booking.Status != "confirmed" {
+	if booking.Status != "confirmed" && booking.Status != "pending" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "booking cannot be cancelled"})
 		return
 	}
@@ -971,13 +977,27 @@ func (h *B2CHandler) DeleteAccount(c *gin.Context) {
 		}
 	}
 
-	// Archive or delete bookings first
-	h.DB.Exec(`UPDATE bookings SET status='cancelled', user_id=NULL WHERE user_id=$1`, userID)
-	h.DB.Exec(`UPDATE tickets SET status='cancelled' FROM bookings WHERE bookings.id=tickets.booking_id AND bookings.user_id=$1`, userID)
-
-	_, err := h.DB.Exec(`DELETE FROM users WHERE id=$1`, userID)
+	// Free the seats before the bookings lose their user_id, which is how their tickets
+	// are found. Tickets already used or missed are kept as history.
+	tx, err := h.DB.Beginx()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete account"})
+		respondError(c, "delete account", err)
+		return
+	}
+	defer tx.Rollback()
+	for _, query := range []string{
+		`UPDATE tickets t SET status='cancelled', updated_at=NOW() FROM bookings b
+			WHERE b.id=t.booking_id AND b.user_id=$1 AND t.status='active'`,
+		`UPDATE bookings SET status='cancelled', user_id=NULL, updated_at=NOW() WHERE user_id=$1`,
+		`DELETE FROM users WHERE id=$1`,
+	} {
+		if _, err := tx.Exec(query, userID); err != nil {
+			respondError(c, "delete account", err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		respondError(c, "delete account", err)
 		return
 	}
 

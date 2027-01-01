@@ -264,6 +264,13 @@ export default function Booking() {
           </div>
         </div>
 
+        {confirmedBooking.status === "pending" && (
+          <div role="status" className="mb-6 p-4 bg-amber-50 border border-amber-300 text-amber-900 rounded-xl">
+            <p className="font-bold">{t("booking.toPay", { amount: confirmedBooking.total_amount })}</p>
+            <p className="text-sm">{t("booking.toPayDesc")}</p>
+          </div>
+        )}
+
         {/* Tickets */}
         {confirmedBooking.tickets?.map((ticket) => (
           <div key={ticket.id} className="bg-white rounded-xl border border-gray-100 overflow-hidden mb-4 shadow-md hover:shadow-lg transition-shadow">

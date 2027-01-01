@@ -361,6 +361,9 @@ func main() {
             b2b.GET("/tickets", b2bHandler.ListOrganizationTickets)
             b2b.POST("/impersonate-owner/:orgId", b2bHandler.ImpersonateOwner)
 
+            // Sale at the agency counter: the customer pays on the spot
+            b2b.POST("/counter/checkout", guestHandler.CounterCheckout)
+
             // QR ticket scanning
             b2b.POST("/scan-ticket", b2bHandler.ScanTicket)
         }

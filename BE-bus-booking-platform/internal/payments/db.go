@@ -61,6 +61,25 @@ func CreatePendingPayment(db *sqlx.DB, reference string, amount float64, currenc
 	return &p, nil
 }
 
+// RecordCash enregistre le paiement en espèces de toute une réservation et valide ses
+// billets. À appeler dans une transaction qui a verrouillé la réservation.
+func RecordCash(tx *sqlx.Tx, bookingID, bookingReference string, amount float64) error {
+	if _, err := tx.Exec(`UPDATE bookings SET status = 'confirmed', payment_method = 'cash', updated_at = NOW() WHERE id = $1`, bookingID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO payments (reference, amount, currency, payment_method, status, description, booking_reference)
+		VALUES ($1, $2, 'USD', 'CASH', 'SUCCESS', 'Paiement espèces au guichet', $3)
+		ON CONFLICT (reference) DO UPDATE SET amount = EXCLUDED.amount, status = 'SUCCESS', updated_at = NOW()`,
+		bookingReference+"_cash", amount, bookingReference); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`
+		UPDATE tickets SET payment_validated = TRUE, updated_at = NOW()
+		WHERE booking_id = $1 AND status NOT IN ('cancelled', 'refunded')`, bookingID)
+	return err
+}
+
 // SetOrderNumber enregistre l'orderNumber renvoyé par FlexPay juste après CreatePayment.
 func SetOrderNumber(db *sqlx.DB, reference, orderNumber string) error {
 	_, err := db.Exec(`

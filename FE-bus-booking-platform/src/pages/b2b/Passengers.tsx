@@ -136,6 +136,9 @@ export default function Passengers() {
                 <div className="text-right">
                   <p className="text-sm font-medium text-gray-900">Siège {t.seat_number}</p>
                   <p className="text-xs text-gray-500">{t.price} USD</p>
+                  {t.booking_status === "pending" && (
+                    <span className="text-xs px-2 py-0.5 mr-1 rounded-full font-medium bg-amber-100 text-amber-800">À payer</span>
+                  )}
                   <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
                     t.ticket_status === "active" ? "bg-green-50 text-green-700" : "bg-gray-100 text-gray-500"
                   }`}>

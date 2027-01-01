@@ -66,16 +66,21 @@ func (s *EmailService) SendPasswordResetEmail(to, name, token string) error {
 	return s.Send(to, subject, body)
 }
 
-func (s *EmailService) SendTicketInvoice(to, name, reference string, tickets []TicketInfo, downloadLink string) error {
+// SendTicketInvoice sends the tickets of a booking. amountDue is what is left to pay, or
+// empty when the booking is paid.
+func (s *EmailService) SendTicketInvoice(to, name, reference, amountDue string, tickets []TicketInfo) error {
 	subject := fmt.Sprintf("Your BusBook Tickets - %s", reference)
 
-	body, _ := renderTemplate(ticketInvoiceHTML, map[string]interface{}{
-		"Name":         name,
-		"Reference":    reference,
-		"Tickets":      tickets,
-		"DownloadLink": downloadLink,
-		"AppURL":       s.appURL,
+	body, err := renderTemplate(ticketInvoiceHTML, map[string]interface{}{
+		"Name":      name,
+		"Reference": reference,
+		"AmountDue": amountDue,
+		"Tickets":   tickets,
+		"AppURL":    s.appURL,
 	})
+	if err != nil {
+		return err
+	}
 
 	return s.Send(to, subject, body)
 }
@@ -152,7 +157,9 @@ const ticketInvoiceHTML = `
   <div style="max-width: 600px; margin: 0 auto; background: white; border-radius: 12px; padding: 32px;">
     <h2 style="color: #2563eb;">Your Tickets Are Ready!</h2>
     <p>Hi {{.Name}},</p>
-    <p>Your booking <strong>{{.Reference}}</strong> is confirmed.</p>
+    <p>Your booking <strong>{{.Reference}}</strong> is {{if .AmountDue}}registered{{else}}confirmed and paid{{end}}.</p>
+    {{if .AmountDue}}<p style="background: #fef3c7; color: #92400e; padding: 12px; border-radius: 8px;"><strong>To pay: {{.AmountDue}} USD</strong>, in cash at the agency counter or when boarding.</p>{{end}}
+    {{with index .Tickets 0}}<p><strong>{{.Origin}} &rarr; {{.Destination}}</strong><br>{{.Date}}, {{.Time}}</p>{{end}}
 
     <table style="width: 100%; border-collapse: collapse; margin: 16px 0;">
       <tr style="background: #f8fafc;">
@@ -164,15 +171,12 @@ const ticketInvoiceHTML = `
       <tr>
         <td style="padding: 8px 12px; border-bottom: 1px solid #f1f5f9;">{{.PassengerName}}</td>
         <td style="padding: 8px 12px; border-bottom: 1px solid #f1f5f9;">{{.SeatNumber}}</td>
-        <td style="padding: 8px 12px; border-bottom: 1px solid #f1f5f9;">{{.Price}} MAD</td>
+        <td style="padding: 8px 12px; border-bottom: 1px solid #f1f5f9;">{{.Price}} USD</td>
       </tr>
       {{end}}
     </table>
 
-    <a href="{{.DownloadLink}}" style="display: inline-block; background: #2563eb; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: bold; margin: 16px 0;">
-      Download Tickets
-    </a>
-    <p style="color: #666; font-size: 13px;">This download link can only be used once and expires in 7 days.</p>
+    <p style="color: #666; font-size: 13px;">Keep your booking reference and the QR ticket shown when you booked: you need them at boarding.</p>
     <hr style="border: none; border-top: 1px solid #eee; margin: 24px 0;">
     <p style="color: #999; font-size: 12px;">BusBook &mdash; {{.AppURL}}</p>
   </div>

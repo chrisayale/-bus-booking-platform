@@ -297,6 +297,8 @@ type CreateJourneyRequest struct {
 type QRScanRequest struct {
 	QRToken   string `json:"qr_token" binding:"required"`
 	JourneyID string `json:"journey_id" binding:"required"`
+	// PaymentReceived confirms that the agent has just been paid for an unpaid booking
+	PaymentReceived bool `json:"payment_received"`
 }
 
 // Class request/response types

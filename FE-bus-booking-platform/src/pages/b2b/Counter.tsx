@@ -115,7 +115,7 @@ export default function Counter() {
     setError(null)
     try {
       const email = guestEmail || `guichet+${Date.now()}@ayaletrans.local`
-      const data = await api.post<{ booking: Booking }>("/guest/checkout", {
+      const data = await api.post<{ booking: Booking }>("/counter/checkout", {
         journey_id: journeyId,
         class_id: selectedClass?.id,
         guest_email: email,
@@ -180,7 +180,7 @@ export default function Counter() {
     return (
       <div className="max-w-2xl mx-auto space-y-6">
         <div className="bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded-lg text-sm">
-          Réservation confirmée — {confirmedBooking.booking_reference}
+          Vente enregistrée, {confirmedBooking.total_amount} USD encaissés — {confirmedBooking.booking_reference}
         </div>
         <div className="space-y-4">
           {confirmedBooking.tickets?.map((ticket) => (
@@ -381,7 +381,7 @@ export default function Counter() {
         disabled={submitting}
         className="w-full py-3 bg-blue-600 text-white rounded-lg font-semibold hover:bg-blue-700 transition disabled:opacity-50"
       >
-        {submitting ? "Traitement..." : "Confirmer la vente"}
+        {submitting ? "Traitement..." : "Argent reçu : confirmer la vente"}
       </button>
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">

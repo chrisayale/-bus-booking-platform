@@ -1,7 +1,43 @@
 import { useState, useEffect, useRef, useCallback } from "react"
 import { Html5Qrcode } from "html5-qrcode"
-import { api } from "../../api/client"
-import { CheckCircle, XCircle, Camera, Smartphone, ScanLine, RotateCcw, Upload, ArrowRight, User, Armchair } from "lucide-react"
+import { api, ApiError } from "../../api/client"
+import { CheckCircle, XCircle, Camera, Smartphone, ScanLine, RotateCcw, Upload, ArrowRight, User, Armchair, Banknote } from "lucide-react"
+
+interface ScanResponse {
+  message: string
+  passenger: string
+  seat: string
+  payment_unknown?: boolean
+  amount_collected?: number
+}
+
+// A valid ticket that is not paid yet: the agent takes the money before boarding
+interface UnpaidTicket {
+  token: string
+  journeyId: string
+  amount: number
+  reference: string
+  passenger: string
+  seat: string
+}
+
+function unpaidTicket(err: unknown, token: string, journeyId: string): UnpaidTicket | null {
+  if (!(err instanceof ApiError) || err.status !== 402) return null
+  const { amount_due, booking_reference, passenger, seat } = err.data
+  return { token, journeyId, amount: Number(amount_due), reference: String(booking_reference), passenger: String(passenger), seat: String(seat) }
+}
+
+// On a phone this panel is below the camera: the agent must not miss it
+function bringIntoView(panel: HTMLElement | null) {
+  panel?.scrollIntoView({ block: "center" })
+}
+
+// What the agent must know about the money once the passenger is checked in
+function paymentNote(res: ScanResponse): string | null {
+  if (res.amount_collected) return `Encaissé : ${res.amount_collected.toFixed(2)} USD`
+  if (res.payment_unknown) return "Paiement non enregistré : vérifiez que ce billet a été payé"
+  return null
+}
 
 // Try to decode a QR token — supports both new base64url and legacy hex encoding.
 function decodeQRToken(token: string): { token: string; journey_id: string } | null {
@@ -34,7 +70,8 @@ export default function QRScan() {
   const [scanning, setScanning] = useState(false)
   const [scanFeedback, setScanFeedback] = useState<string | null>(null)
   const [scanStatus, setScanStatus] = useState<"inactive" | "waiting" | "scanning">("inactive")
-  const [scannedPassenger, setScannedPassenger] = useState<{ name: string; seat: string } | null>(null)
+  const [scannedPassenger, setScannedPassenger] = useState<{ name: string; seat: string; note: string | null } | null>(null)
+  const [unpaid, setUnpaid] = useState<UnpaidTicket | null>(null)
   const scannerRef = useRef<Html5Qrcode | null>(null)
   const processingRef = useRef(false)
   const scanFailedRef = useRef(false)
@@ -52,6 +89,7 @@ export default function QRScan() {
 
   const resetScan = useCallback(() => {
     setScannedPassenger(null)
+    setUnpaid(null)
     setResult(null)
     setQrToken("")
     setJourneyId("")
@@ -69,16 +107,19 @@ export default function QRScan() {
     setScanStatus("inactive")
   }, [])
 
-  const handleScanWithData = useCallback(async (token: string, jId: string) => {
+  const handleScanWithData = useCallback(async (token: string, jId: string, paymentReceived = false) => {
     processingRef.current = true
     setLoading(true)
     setResult(null)
+    if (!paymentReceived) setUnpaid(null) // another ticket is being scanned
     try {
-      const res = await api.post<{ message: string; passenger: string; seat: string }>("/scan-ticket", {
+      const res = await api.post<ScanResponse>("/scan-ticket", {
         qr_token: token,
         journey_id: jId,
+        payment_received: paymentReceived,
       })
-      setScannedPassenger({ name: res.passenger, seat: res.seat })
+      setUnpaid(null)
+      setScannedPassenger({ name: res.passenger, seat: res.seat, note: paymentNote(res) })
       setResult({ success: true, message: `${res.passenger} - Seat ${res.seat}: ${res.message}` })
       setScanStatus("scanning")
       // Clear manual entry fields to prevent re-submitting an already-validated ticket
@@ -87,6 +128,12 @@ export default function QRScan() {
       // Only stop scanner on SUCCESS — user can restart manually for next ticket
       stopScanner()
     } catch (err) {
+      const due = unpaidTicket(err, token, jId)
+      if (due) {
+        setUnpaid(due)
+        stopScanner()
+        return
+      }
       const msg = (err as Error).message || "Unknown error scanning ticket"
       setResult({ success: false, message: msg })
       // Keep scanner running on failure so user can retry without restarting camera
@@ -135,6 +182,7 @@ export default function QRScan() {
 
     setScanning(true)
     setResult(null)
+    setUnpaid(null)
     setScanFeedback("Starting camera...")
 
     try {
@@ -190,16 +238,22 @@ export default function QRScan() {
     setLoading(true)
     setResult(null)
     try {
-      const res = await api.post<{ message: string; passenger: string; seat: string }>("/scan-ticket", {
+      const res = await api.post<ScanResponse>("/scan-ticket", {
         qr_token: qrToken,
         journey_id: journeyId,
       })
-      setScannedPassenger({ name: res.passenger, seat: res.seat })
+      setScannedPassenger({ name: res.passenger, seat: res.seat, note: paymentNote(res) })
       setResult({ success: true, message: `${res.passenger} - Seat ${res.seat}: ${res.message}` })
       // Clear fields after successful manual validation to prevent re-submitting the same ticket
       setQrToken("")
       setJourneyId("")
     } catch (err) {
+      const due = unpaidTicket(err, qrToken, journeyId)
+      if (due) {
+        setUnpaid(due)
+        stopScanner()
+        return
+      }
       const msg = (err as Error).message || "Unknown error"
       setResult({ success: false, message: msg })
     } finally {
@@ -362,7 +416,34 @@ export default function QRScan() {
 
         {/* Manual Entry */}
         <div className="bg-white p-6 rounded-xl border border-gray-200">
-          {scannedPassenger ? (
+          {unpaid ? (
+            /* Valid but unpaid: nobody boards until the agent confirms the payment */
+            <div role="alert" ref={bringIntoView} className="text-center py-6">
+              <div className="w-20 h-20 bg-amber-500 rounded-full flex items-center justify-center mx-auto mb-4">
+                <Banknote className="h-10 w-10 text-white" />
+              </div>
+              <h3 className="text-xl font-bold text-amber-800">Billet non payé</h3>
+              <p className="text-3xl font-bold text-gray-900 mt-2">{unpaid.amount.toFixed(2)} USD</p>
+              <p className="text-sm text-gray-500">à encaisser pour toute la réservation {unpaid.reference}</p>
+              <p className="mt-4 text-gray-800">{unpaid.passenger} · Siège {unpaid.seat}</p>
+              <div className="mt-6 flex flex-col gap-3">
+                <button
+                  onClick={() => handleScanWithData(unpaid.token, unpaid.journeyId, true)}
+                  disabled={loading}
+                  className="w-full py-3 bg-green-600 text-white rounded-lg font-medium hover:bg-green-700 transition disabled:opacity-50"
+                >
+                  {loading ? "Enregistrement..." : "Argent reçu : embarquer le passager"}
+                </button>
+                <button
+                  onClick={resetScan}
+                  disabled={loading}
+                  className="w-full py-3 border border-gray-300 text-gray-700 rounded-lg font-medium hover:bg-gray-50 transition disabled:opacity-50"
+                >
+                  Pas payé : ne pas embarquer
+                </button>
+              </div>
+            </div>
+          ) : scannedPassenger ? (
             /* Success state — show passenger info & next-ticket button */
             <div className="text-center py-6 animate-fade-in">
               <div className="w-20 h-20 bg-gradient-to-br from-green-400 to-emerald-500 rounded-full flex items-center justify-center mx-auto mb-4 shadow-lg shadow-green-200/50">
@@ -379,6 +460,9 @@ export default function QRScan() {
                   <span className="text-lg font-semibold text-gray-800">Seat {scannedPassenger.seat}</span>
                 </div>
               </div>
+              {scannedPassenger.note && (
+                <p className="mt-4 p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-xl text-sm font-medium">{scannedPassenger.note}</p>
+              )}
               <button
                 onClick={resetScan}
                 className="mt-6 inline-flex items-center gap-2 bg-gradient-to-r from-travel-500 to-rose-500 text-white px-6 py-3 rounded-xl font-medium
