@@ -38,6 +38,7 @@ services:
     build:
       context: ../FE-bus-booking-platform
       dockerfile: Dockerfile
+      target: development
     ports:
       - "3000:80"
     depends_on:

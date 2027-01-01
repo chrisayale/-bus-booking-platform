@@ -1,88 +1,64 @@
 package whatsapp
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
 
 type Step string
 
 const (
-	StepMenu                   Step = "menu"
-	StepSearchOrigin           Step = "search_origin"
-	StepSearchDestination      Step = "search_destination"
-	StepSearchDateChoice       Step = "search_date_choice"
-	StepSearchDate             Step = "search_date"
-	StepSearchResults          Step = "search_results"
-	StepSeatsCount             Step = "seats_count"
-	StepPassengerName          Step = "passenger_name"
-	StepPassengerPhone         Step = "passenger_phone"
-	StepConfirm                Step = "confirm"
-	StepSearchAgency           Step = "search_agency"
-	StepPhonePaymentChoice     Step = "payment_phone_choice"
-	StepPaymentOtherPhoneInput Step = "payment_other_phone_input"
-	StepPaymentProcessing      Step = "payment_processing"
-	StepPaymentProcessingWait  Step = "payment_processing_wait"
-	StepPaymentCompleted       Step = "payment_completed"
-	StepCurrencyChoice         Step = "currency_choice"
-	StepPaymentMethodChoice    Step = "payment_method_choice"
-	StepMyTicketsPhone         Step = "my_tickets_phone"
-	StepMyTicketsList          Step = "my_tickets_list"
-	StepMyTicketDetails        Step = "my_ticket_details"
-	StepAgencyChoice           Step = "agency_choice"
-	StepAgencyMenu             Step = "agency_menu"
-	StepAgencyDateChoice       Step = "agency_date_choice"
-	StepAgencyDateInput        Step = "agency_date_input"
-	StepAgencyVoyages          Step = "agency_voyages"
-	// Agency creation flow
+	StepMenu Step = "menu"
+
+	// Search and booking
+	StepSearchOrigin        Step = "search_origin"
+	StepSearchDestination   Step = "search_destination"
+	StepSearchDateChoice    Step = "search_date_choice"
+	StepSearchDate          Step = "search_date"
+	StepSearchResults       Step = "search_results"
+	StepClassChoice         Step = "class_choice" // boats only
+	StepSeatsCount          Step = "seats_count"
+	StepPassengerName       Step = "passenger_name"
+	StepPassengerPhone      Step = "passenger_phone"
+	StepConfirm             Step = "confirm"
+	StepPaymentMethodChoice Step = "payment_method_choice"
+
+	// Online payment
+	StepCurrencyChoice     Step = "currency_choice"
+	StepPhonePaymentChoice Step = "payment_phone_choice"
+	StepFlexPayPhoneInput  Step = "flexpay_phone_input"
+	StepPaymentProcessing  Step = "payment_processing" // amount shown, waiting for the customer's go
+	StepPaymentCompleted   Step = "payment_completed"  // sent to FlexPay, waiting for its result
+	StepPaymentFailed      Step = "payment_failed"
+	StepPaymentExpired     Step = "payment_expired"
+
+	// Search by agency
+	StepAgencyChoice     Step = "agency_choice"
+	StepAgencyMenu       Step = "agency_menu"
+	StepAgencyDateChoice Step = "agency_date_choice"
+	StepAgencyDateInput  Step = "agency_date_input"
+	StepAgencyVoyages    Step = "agency_voyages"
+
+	// Agency creation
 	StepAgencyName         Step = "agency_name"
 	StepAgencyManagerName  Step = "agency_manager_name"
 	StepAgencyAddress      Step = "agency_address"
 	StepAgencyContactPhone Step = "agency_contact_phone"
 	StepAgencyConfirm      Step = "agency_confirm"
-	// Password change menu
-	StepPasswordChangeMenu Step = "password_change_menu"
-	// FlexPay phone number input
-	StepFlexPayPhoneInput    Step = "flexpay_phone_input"
-	// Payment processing in progress (to prevent reentrancy)
-	StepPaymentProcessingInProgress Step = "payment_processing_in_progress"
-	// Payment failed/expired states
-	StepPaymentFailed        Step = "payment_failed"
-	StepPaymentExpired       Step = "payment_expired"
-	// Verification flow
-	StepVerificationMenu     Step = "verification_menu"
-	StepViewTickets          Step = "view_tickets"
-	StepSelectTicketDetails  Step = "select_ticket_details"
-	StepCheckTicketInput     Step = "check_ticket_input"
-	StepAgentPinInput        Step = "agent_pin_input"
-	StepAgentCashPayment     Step = "agent_cash_payment"
-	StepAgentTicketEmission  Step = "agent_ticket_emission"
-	StepPassengerCheckType   Step = "passenger_check_type"
-	StepCheckCodeInput       Step = "check_code_input"
-	StepCheckQRInput         Step = "check_qr_input"
-	// Controller flow
-	StepControllerInput               Step = "controller_input"
-	StepControllerPin                 Step = "controller_pin"
-	StepControllerMenu                Step = "controller_menu"
-	StepControllerActions             Step = "controller_actions"
-	StepControllerPaymentMethod       Step = "controller_payment_method"
-	StepControllerInputBookingRef     Step = "controller_input_booking_ref"
-	StepControllerInputPhone          Step = "controller_input_phone"
-	StepControllerInputQRCode         Step = "controller_input_qr_code"
-	StepControllerPaymentReferenceInput Step = "controller_payment_reference_input"
-	StepControllerCheckInConfirm      Step = "controller_checkin_confirm"
-	StepControllerCheckInProcess      Step = "controller_checkin_process"
-	// Controller PIN authentication flow (new)
-	StepControllerEnterPin            Step = "controller_enter_pin"
-	StepControllerSelectAction        Step = "controller_select_action"
-	StepControllerValidatePayment     Step = "controller_validate_payment"
-	StepControllerDoCheckin           Step = "controller_do_checkin"
-	StepControllerCashCheckinConfirm  Step = "controller_cash_checkin_confirm"
-	StepControllerPayAllConfirm     Step = "controller_pay_all_confirm"
-	StepControllerActionChoice        Step = "controller_action_choice"
-	// Payment validation search sub-steps
-	StepControllerSearchByRef         Step = "controller_search_by_ref"
-	StepControllerSearchByPhone       Step = "controller_search_by_phone"
-	StepControllerSearchByName        Step = "controller_search_by_name"
-	StepControllerSearchByQR          Step = "controller_search_by_qr"
+	StepPasswordChangeMenu Step = "password_change_menu" // set when an administrator approves an agency
+
+	// Tickets and controllers
+	StepVerificationMenu    Step = "verification_menu"
+	StepSelectTicketDetails Step = "select_ticket_details"
+	StepControllerEnterPin  Step = "controller_enter_pin"
+	StepControllerSearch    Step = "controller_search"
+	StepControllerResults   Step = "controller_results"
+	StepControllerBooking   Step = "controller_booking"
 )
+
+// sessionTimeout is how long a conversation is kept. After that, a new message starts
+// from the menu instead of being taken as the answer to a forgotten question.
+const sessionTimeout = 30 * time.Minute
 
 type Agency struct {
 	ID   string
@@ -96,48 +72,55 @@ type PassengerDraft struct {
 }
 
 type Session struct {
-	Step                  Step
-	PreviousStep          Step // for back navigation
+	Step         Step
+	LastActivity time.Time
+	UserPhone    string // the customer's real number when WhatsApp gives it
+
+	// Search and booking
 	Origin                string
 	Destination           string
 	Date                  string
+	FilterAgencyID        string // search within one agency only
 	Results               []JourneyResult
+	VoyagePage            int  // 0-based
+	ResultsStep           Step // the list the journey was chosen from
 	SelectedJourneyID     string
 	SelectedJourney       JourneyResult
-	SelectedAgencyID      string
-	SelectedAgency        Agency
-	FilterAgencyID        string // agency ID filter for search (when searching within a specific agency)
+	SelectedClassID       string // boats only
 	SeatsNeeded           int
 	Passengers            []PassengerDraft
 	CurrentPassengerIndex int
-	PaymentPhone          string // phone number to use for Mobile Money (if empty, use WhatsApp number)
-	PaymentMethod         string // "cash", "mobile", "card"
-	Currency              string // "USD" or "CDF"
-	OrderNumber           string // FlexPay order number for tracking payment status
-	Agencies              []Agency
-	AgencyPage            int    // current page for agency pagination (0-based)
-	VoyagePage            int    // current page for voyage pagination (0-based)
-	// Agency creation flow
-	AgencyName   string
-	ManagerName  string
-	Address      string
-	ContactPhone string
-	// User's WhatsApp phone number (verified from session)
-	UserPhone    string
-	AgentID      string
-	IsControllerAuthenticated bool
-	// PaymentError stores the last payment error message for retry functionality
-	PaymentError string
-	// NotificationSent indicates whether a final notification (success or error) has been sent to avoid duplicates.
-	NotificationSent bool
-	// HasRetried indicates whether the user has already attempted a payment retry
-	HasRetried     bool
-	// Tickets stores the list of tickets for the current user when in my_tickets_list step
-	Tickets        []CreatedTicket
-	// Data stores additional session data as key-value pairs
-	Data           map[string]interface{}
-	AgentName                 string
-	AssignedAgencies          []Agency
+
+	// Payment
+	PaymentMethod string // "mobile" or "card"
+	PaymentPhone  string // Mobile Money number
+	Currency      string // "USD" or "CDF"
+	OrderNumber   string // our reference of the payment in progress
+	PaymentURL    string // card payment page
+	PaymentError  string
+	HasRetried    bool // only one retry is allowed
+
+	// Agencies
+	Agencies       []Agency
+	AgencyPage     int // 0-based
+	SelectedAgency Agency
+	AgencyName     string
+	ManagerName    string
+	Address        string
+	ContactPhone   string
+
+	// Tickets and controllers
+	Tickets             []CreatedTicket
+	Controller          *controllerAgent // set once the PIN is accepted
+	ControllerResults   []string         // booking IDs, in the order shown
+	ControllerBookingID string
+}
+
+type ClassInfo struct {
+	ID             string
+	Name           string
+	Price          float64
+	AvailableSeats int
 }
 
 type JourneyResult struct {
@@ -152,6 +135,8 @@ type JourneyResult struct {
 	AgencyName      string
 	AgencyPhone     string
 	BusRegistration string
+	VehicleType     string
+	Classes         []ClassInfo
 }
 
 var sessions = map[string]*Session{}
@@ -162,39 +147,100 @@ func getSession(phone string) *Session {
 	defer sessionsMu.Unlock()
 	s, ok := sessions[phone]
 	if !ok {
-		s = &Session{Step: StepMenu, UserPhone: phone, NotificationSent: false, PaymentError: "", HasRetried: false, IsControllerAuthenticated: false, AgentID: "", Data: make(map[string]interface{})}
+		s = &Session{Step: StepMenu, UserPhone: phone}
 		sessions[phone] = s
 	}
 	return s
 }
 
-func saveSession(phone string, s *Session) {
-	sessionsMu.Lock()
-	defer sessionsMu.Unlock()
-	sessions[phone] = s
+// reset forgets the conversation. It changes the session in place: whoever holds it
+// sees the same empty session as the next message.
+func (s *Session) reset() {
+	*s = Session{Step: StepMenu, UserPhone: s.UserPhone, LastActivity: s.LastActivity}
 }
 
-func resetSession(phone string) {
-	sessionsMu.Lock()
-	defer sessionsMu.Unlock()
-	sessions[phone] = &Session{Step: StepMenu, UserPhone: phone, NotificationSent: false, PaymentError: "", HasRetried: false, IsControllerAuthenticated: false, AgentID: "", Data: make(map[string]interface{})}
-}
-
-// SetSessionStep sets the session step for a given phone number.
+// SetSessionStep moves a customer to a step, from outside the conversation.
 func SetSessionStep(phone string, step Step) {
-	s := getSession(phone)
+	s := getSession(CleanPhoneNumber(phone))
+	s.reset()
+	s.LastActivity = time.Now()
 	s.Step = step
-	saveSession(phone, s)
 }
 
-// GoBack sets the session to the previous step.
-func GoBack(phone string) {
-	sessionsMu.Lock()
-	defer sessionsMu.Unlock()
-	s, ok := sessions[phone]
-	if ok && s.PreviousStep != "" {
-		s.Step = s.PreviousStep
-		// Clear previous step when going back? We'll keep it as is for now.
-		saveSession(phone, s)
+// goBack moves to the previous question, undoing the answer given to it.
+func (s *Session) goBack() {
+	switch s.Step {
+	case StepSearchOrigin:
+		s.Step = StepMenu
+		if s.FilterAgencyID != "" {
+			s.Step = StepAgencyMenu
+		}
+	case StepSearchDestination:
+		s.Step = StepSearchOrigin
+	case StepSearchDateChoice:
+		s.Step = StepSearchDestination
+	case StepSearchDate, StepSearchResults:
+		s.Step = StepSearchDateChoice
+
+	case StepAgencyMenu:
+		s.Step = StepAgencyChoice
+	case StepAgencyDateChoice:
+		s.Step = StepAgencyMenu
+	case StepAgencyDateInput, StepAgencyVoyages:
+		s.Step = StepAgencyDateChoice
+
+	case StepClassChoice:
+		s.Step = s.ResultsStep
+	case StepSeatsCount:
+		s.Step = s.ResultsStep
+		if s.SelectedJourney.VehicleType == "bateau" {
+			s.Step = StepClassChoice
+		}
+	case StepPassengerName:
+		if s.CurrentPassengerIndex == 0 {
+			s.Step = StepSeatsCount
+		} else {
+			s.CurrentPassengerIndex--
+			s.Step = StepPassengerPhone
+		}
+	case StepPassengerPhone:
+		s.Step = StepPassengerName
+	case StepConfirm:
+		s.CurrentPassengerIndex = s.SeatsNeeded - 1
+		s.Step = StepPassengerPhone
+
+	case StepPaymentMethodChoice:
+		s.Step = StepConfirm
+	case StepCurrencyChoice, StepPaymentFailed, StepPaymentExpired:
+		s.Step = StepPaymentMethodChoice
+	case StepPhonePaymentChoice:
+		s.Step = StepCurrencyChoice
+	case StepFlexPayPhoneInput:
+		s.Step = StepPhonePaymentChoice
+	case StepPaymentProcessing:
+		s.Step = StepPhonePaymentChoice
+		if s.PaymentMethod == "card" {
+			s.Step = StepCurrencyChoice
+		}
+
+	case StepAgencyManagerName:
+		s.Step = StepAgencyName
+	case StepAgencyAddress:
+		s.Step = StepAgencyManagerName
+	case StepAgencyContactPhone:
+		s.Step = StepAgencyAddress
+	case StepAgencyConfirm:
+		s.Step = StepAgencyContactPhone
+
+	case StepSelectTicketDetails, StepControllerEnterPin:
+		s.Step = StepVerificationMenu
+	case StepControllerSearch:
+		s.Controller = nil // leaving the counter asks for the PIN again
+		s.Step = StepVerificationMenu
+	case StepControllerResults, StepControllerBooking:
+		s.Step = StepControllerSearch
+
+	default:
+		s.reset()
 	}
 }

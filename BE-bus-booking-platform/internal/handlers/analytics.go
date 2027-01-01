@@ -55,6 +55,12 @@ type JourneySummary struct {
 	TotalSeats    int    `db:"total_seats" json:"total_seats"`
 }
 
+// collectedSQL is true when the money of ticket t, in booking bk, has been received. An
+// absent passenger who paid counts. Older website bookings have no payment method: nobody
+// recorded whether they were paid, so they count as before, unless the passenger was absent.
+const collectedSQL = `(bk.status = 'confirmed' AND (t.status IN ('active', 'checked_in')
+	OR t.status = 'missed' AND bk.payment_method IS NOT NULL))`
+
 func (h *AnalyticsHandler) GetDashboardStats(c *gin.Context) {
 	orgID := c.GetString("org_id")
 	stats := DashboardStats{}
@@ -78,8 +84,9 @@ func (h *AnalyticsHandler) GetDashboardStats(c *gin.Context) {
 		WHERE j.organization_id=$1`, orgID)
 	h.DB.Get(&stats.TotalRevenue, `
 		SELECT COALESCE(SUM(t.price), 0) FROM tickets t
+		JOIN bookings bk ON bk.id = t.booking_id
 		JOIN journeys j ON t.journey_id = j.id
-		WHERE j.organization_id=$1 AND t.status IN ('active', 'checked_in')`, orgID)
+		WHERE j.organization_id=$1 AND `+collectedSQL, orgID)
 
 	// Ticket status breakdown
 	h.DB.Get(&stats.ActiveTickets, `
@@ -120,10 +127,11 @@ func (h *AnalyticsHandler) GetDashboardStats(c *gin.Context) {
 			EXTRACT(YEAR FROM t.created_at)::int as year,
 			COALESCE(SUM(t.price), 0) as amount
 		FROM tickets t
+		JOIN bookings bk ON bk.id = t.booking_id
 		JOIN journeys j ON t.journey_id = j.id
 		WHERE j.organization_id=$1
 		  AND t.created_at >= CURRENT_DATE - INTERVAL '6 months'
-		  AND t.status IN ('active', 'checked_in')
+		  AND `+collectedSQL+`
 		GROUP BY year, EXTRACT(MONTH FROM t.created_at), month
 		ORDER BY year, EXTRACT(MONTH FROM t.created_at)`, orgID)
 
@@ -197,8 +205,9 @@ func (h *AnalyticsHandler) GetRevenueReport(c *gin.Context) {
 
 	err := h.DB.Get(&report.TotalRevenue, `
 		SELECT COALESCE(SUM(t.price), 0) FROM tickets t
+		JOIN bookings bk ON bk.id = t.booking_id
 		JOIN journeys j ON t.journey_id = j.id
-		WHERE j.organization_id=$1 AND t.status IN ('active', 'checked_in')
+		WHERE j.organization_id=$1 AND `+collectedSQL+`
 		AND j.departure_date BETWEEN $2 AND $3`,
 		orgID, startDate, endDate)
 	if err != nil {
@@ -211,7 +220,7 @@ func (h *AnalyticsHandler) GetRevenueReport(c *gin.Context) {
 			COUNT(t.id) AS ticket_count, COALESCE(SUM(t.price), 0) AS revenue
 		FROM buses b
 		LEFT JOIN journeys j ON j.bus_id = b.id AND j.departure_date BETWEEN $2 AND $3
-		LEFT JOIN tickets t ON t.journey_id = j.id AND t.status IN ('active', 'checked_in')
+		LEFT JOIN (tickets t JOIN bookings bk ON bk.id = t.booking_id AND `+collectedSQL+`) ON t.journey_id = j.id
 		WHERE b.organization_id = $1
 		GROUP BY b.id, b.registration_number
 		ORDER BY revenue DESC`,

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"database/sql"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -224,20 +225,34 @@ func (h *B2CHandler) SearchTrips(c *gin.Context) {
 		return
 	}
 
+	// Optional vehicle_type filter
+	vehicleType := c.Query("vehicle_type")
+	vehicleTypeFilter := ""
+	args := []interface{}{"%" + req.Origin + "%", "%" + req.Destination + "%", req.Date}
+	if vehicleType != "" {
+		validTypes := map[string]bool{"bus": true, "moto": true, "bateau": true}
+		if validTypes[vehicleType] {
+			vehicleTypeFilter = " AND j.vehicle_type = $4"
+			args = append(args, vehicleType)
+		}
+	}
+
 	journeys := []models.Journey{}
-	err := h.DB.Select(&journeys, `
+	query := fmt.Sprintf(`
 		SELECT j.id, j.organization_id, j.route_id, j.bus_id,
 			j.departure_date::text, j.departure_time::text,
 			j.arrival_date::text, j.arrival_time::text,
-			j.status, j.created_at, j.updated_at
+			j.status, j.vehicle_type, j.created_at, j.updated_at
 		FROM journeys j
 		JOIN routes r ON j.route_id = r.id
 		WHERE r.origin ILIKE $1
 		  AND r.destination ILIKE $2
 		  AND j.departure_date = $3
-		  AND j.status NOT IN ('cancelled', 'completed')
-		ORDER BY j.departure_time`,
-		"%"+req.Origin+"%", "%"+req.Destination+"%", req.Date)
+		  AND %s
+		  %s
+		ORDER BY j.departure_time`, journeyOpenSQL, vehicleTypeFilter)
+
+	err := h.DB.Select(&journeys, query, args...)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "search failed"})
 		return
@@ -263,14 +278,30 @@ func (h *B2CHandler) SearchTrips(c *gin.Context) {
 			journeys[i].Organization = &org
 		}
 
-		// Count booked seats and store remaining as available_seats (don't mutate Capacity)
-		var bookedCount int
-		h.DB.Get(&bookedCount, `
-			SELECT COUNT(*) FROM tickets WHERE journey_id=$1 AND status IN ('active', 'checked_in')`,
-			journeys[i].ID)
-		if journeys[i].Bus != nil {
-			avail := journeys[i].Bus.Capacity - bookedCount
-			journeys[i].Bus.AvailableSeats = &avail
+		// For bateau, load classes
+		if journeys[i].VehicleType == "bateau" && journeys[i].Bus != nil {
+			classes, err := models.JourneyClasses(h.DB, journeys[i].ID)
+			if err != nil {
+				log.Printf("SearchTrips: failed to load classes of journey %s: %v", journeys[i].ID, err)
+			}
+			journeys[i].Bus.Classes = classes
+
+			// For bateau, available_seats is what is left in all classes on this journey
+			totalAvail := 0
+			for _, c := range classes {
+				totalAvail += c.AvailableSeats
+			}
+			journeys[i].Bus.AvailableSeats = &totalAvail
+		} else {
+			// Count booked seats for bus/moto
+			var bookedCount int
+			h.DB.Get(&bookedCount, `
+				SELECT COUNT(*) FROM tickets WHERE journey_id=$1 AND status IN ('active', 'checked_in')`,
+				journeys[i].ID)
+			if journeys[i].Bus != nil {
+				avail := journeys[i].Bus.Capacity - bookedCount
+				journeys[i].Bus.AvailableSeats = &avail
+			}
 		}
 	}
 
@@ -338,8 +369,32 @@ func (h *B2CHandler) BookTickets(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "journey not found"})
 		return
 	}
+	if !requireOpenJourney(c, tx, journey.ID) {
+		return
+	}
 
-	// Check each seat availability
+	// For bateau, validate class selection and calculate price from class
+	var totalAmount float64
+	var classPrice float64
+	var classID *string
+
+	if journey.VehicleType == "bateau" {
+		class, ok := selectBoatClass(c, tx, journey.ID, req.ClassID, req.Seats)
+		if !ok {
+			return
+		}
+		classID = &class.ID
+		classPrice = class.Price
+		totalAmount = classPrice * float64(len(req.Seats))
+	} else {
+		// For bus/moto, use route base_price
+		basePrice := 0.0
+		tx.Get(&basePrice, `SELECT base_price FROM routes WHERE id=$1`, journey.RouteID)
+		totalAmount = basePrice * float64(len(req.Seats))
+		classPrice = basePrice
+	}
+
+	// Check that each seat is still free
 	for _, seat := range req.Seats {
 		var count int
 		tx.Get(&count, `
@@ -351,12 +406,7 @@ func (h *B2CHandler) BookTickets(c *gin.Context) {
 		}
 	}
 
-	// Calculate total price
-	basePrice := 0.0
-	tx.Get(&basePrice, `SELECT base_price FROM routes WHERE id=$1`, journey.RouteID)
-	totalAmount := basePrice * float64(len(req.Seats))
-
-	// Create booking
+	// Create booking. Nothing is paid yet: it stays pending until an agent takes the money
 	bookingRef, err := utils.GenerateReference()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate booking reference"})
@@ -364,9 +414,9 @@ func (h *B2CHandler) BookTickets(c *gin.Context) {
 	}
 	var booking models.Booking
 	err = tx.QueryRowx(`
-		INSERT INTO bookings (user_id, booking_reference, guest_email, guest_name, total_amount, status)
-		VALUES ($1, $2, $3, $4, $5, 'confirmed')
-		RETURNING id, user_id, booking_reference, guest_email, guest_name, total_amount, status, created_at, updated_at`,
+		INSERT INTO bookings (user_id, booking_reference, guest_email, guest_name, total_amount, status, payment_method)
+		VALUES ($1, $2, $3, $4, $5, 'pending', 'cash')
+		RETURNING id, user_id, booking_reference, guest_email, guest_name, total_amount, status, payment_method, created_at, updated_at`,
 		models.NullString(userID), bookingRef, req.GuestEmail, req.GuestName, totalAmount,
 	).StructScan(&booking)
 	if err != nil {
@@ -403,13 +453,14 @@ func (h *B2CHandler) BookTickets(c *gin.Context) {
 		var ticket models.Ticket
 		err = tx.QueryRowx(`
 			INSERT INTO tickets (booking_id, journey_id, seat_number, passenger_name, passenger_phone,
-				boarding_stop_id, dropoff_stop_id, price, qr_token, download_token, download_token_expires_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)            RETURNING id, booking_id, journey_id, seat_number, passenger_name, passenger_phone,
-                boarding_stop_id, dropoff_stop_id, price, qr_token, status, created_at, updated_at`,
+				boarding_stop_id, dropoff_stop_id, price, qr_token, download_token, download_token_expires_at, class_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			RETURNING id, booking_id, journey_id, seat_number, passenger_name, passenger_phone,
+                boarding_stop_id, dropoff_stop_id, price, qr_token, status, created_at, updated_at, class_id`,
 			booking.ID, req.JourneyID, seat.SeatNumber, seat.PassengerName,
 			models.NullString(seat.PassengerPhone),
 			models.NullString(seat.BoardingStopID), models.NullString(seat.DropoffStopID),
-			basePrice, qrToken, downloadToken, downloadExpiry,
+			classPrice, qrToken, downloadToken, downloadExpiry, classID,
 		).StructScan(&ticket)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create ticket: " + err.Error()})
@@ -418,7 +469,10 @@ func (h *B2CHandler) BookTickets(c *gin.Context) {
 		booking.Tickets = append(booking.Tickets, ticket)
 	}
 
-	tx.Commit()
+	if err := tx.Commit(); err != nil {
+		respondError(c, "create booking", err)
+		return
+	}
 
 	c.JSON(http.StatusCreated, booking)
 }
@@ -441,7 +495,11 @@ func (h *B2CHandler) UpdateTicket(c *gin.Context) {
 	// Verify ticket belongs to this user's booking
 	var ticket models.Ticket
 	err := h.DB.Get(&ticket, `
-		SELECT t.* FROM tickets t
+		SELECT t.id, t.booking_id, t.journey_id, t.seat_number, t.passenger_name, t.passenger_phone,
+                       t.boarding_stop_id, t.dropoff_stop_id, t.price, t.qr_token, t.status, t.checked_in_at,
+                       t.download_token, t.download_token_expires_at, t.created_at, t.updated_at,
+                       t.payment_validated, t.class_id
+                FROM tickets t
 		JOIN bookings b ON t.booking_id = b.id
 		WHERE t.id = $1 AND b.user_id = $2 AND t.status = 'active'`, id, userID)
 	if err != nil {
@@ -477,7 +535,11 @@ func (h *B2CHandler) CancelTicket(c *gin.Context) {
 	// Verify ticket belongs to this user's booking
 	var ticket models.Ticket
 	err := h.DB.Get(&ticket, `
-		SELECT t.* FROM tickets t
+		SELECT t.id, t.booking_id, t.journey_id, t.seat_number, t.passenger_name, t.passenger_phone,
+                       t.boarding_stop_id, t.dropoff_stop_id, t.price, t.qr_token, t.status, t.checked_in_at,
+                       t.download_token, t.download_token_expires_at, t.created_at, t.updated_at,
+                       t.payment_validated, t.class_id
+                FROM tickets t
 		JOIN bookings b ON t.booking_id = b.id
 		WHERE t.id = $1 AND b.user_id = $2 AND t.status IN ('active', 'checked_in', 'missed')`, id, userID)
 	if err != nil {
@@ -534,25 +596,38 @@ func (h *B2CHandler) GetUserBookings(c *gin.Context) {
 	err := h.DB.Select(&bookings, `
 		SELECT * FROM bookings WHERE user_id=$1 ORDER BY created_at DESC`, userID)
 	if err != nil {
+		log.Printf("GetUserBookings: failed to fetch bookings: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch bookings"})
 		return
 	}
 
 	for i := range bookings {
 		tickets := []models.Ticket{}
-		h.DB.Select(&tickets, `
-			SELECT t.* FROM tickets t
+		err = h.DB.Select(&tickets, `
+			SELECT t.id, t.booking_id, t.journey_id, t.seat_number, t.passenger_name, t.passenger_phone,
+                       t.boarding_stop_id, t.dropoff_stop_id, t.price, t.qr_token, t.status, t.checked_in_at,
+                       t.download_token, t.download_token_expires_at, t.created_at, t.updated_at,
+                       t.payment_validated, t.class_id
+                FROM tickets t
 			WHERE t.booking_id=$1`, bookings[i].ID)
+		if err != nil {
+			log.Printf("GetUserBookings: failed to fetch tickets for booking %s: %v", bookings[i].ID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch tickets"})
+			return
+		}
 
 		// Enrich tickets with journey & route data (1 query for the booking's journey)
 		if len(tickets) > 0 {
 			var journey models.Journey
-			if err := h.DB.Get(&journey, `
+			err = h.DB.Get(&journey, `
 				SELECT id, organization_id, route_id, bus_id,
 					departure_date::text, departure_time::text,
 					arrival_date::text, arrival_time::text,
 					status, created_at, updated_at
-				FROM journeys WHERE id=$1`, tickets[0].JourneyID); err == nil {
+				FROM journeys WHERE id=$1`, tickets[0].JourneyID)
+			if err != nil {
+				log.Printf("GetUserBookings: failed to fetch journey %s: %v", tickets[0].JourneyID, err)
+			} else {
 				var route models.Route
 				if err := h.DB.Get(&route, `SELECT * FROM routes WHERE id=$1`, journey.RouteID); err == nil {
 					journey.Route = &route
@@ -567,6 +642,15 @@ func (h *B2CHandler) GetUserBookings(c *gin.Context) {
 				}
 				for j := range tickets {
 					tickets[j].Journey = &journey
+					// Enrich with class info if present
+					if tickets[j].ClassID != nil {
+						var class models.Class
+						if err := h.DB.Get(&class, `SELECT * FROM classes WHERE id=$1`, *tickets[j].ClassID); err == nil {
+							tickets[j].Class = &class
+						} else {
+							log.Printf("GetUserBookings: failed to fetch class %s: %v", *tickets[j].ClassID, err)
+						}
+					}
 				}
 			}
 		}
@@ -612,7 +696,7 @@ func (h *B2CHandler) CancelBooking(c *gin.Context) {
 		return
 	}
 
-	if booking.Status != "confirmed" {
+	if booking.Status != "confirmed" && booking.Status != "pending" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "booking cannot be cancelled"})
 		return
 	}
@@ -893,13 +977,27 @@ func (h *B2CHandler) DeleteAccount(c *gin.Context) {
 		}
 	}
 
-	// Archive or delete bookings first
-	h.DB.Exec(`UPDATE bookings SET status='cancelled', user_id=NULL WHERE user_id=$1`, userID)
-	h.DB.Exec(`UPDATE tickets SET status='cancelled' FROM bookings WHERE bookings.id=tickets.booking_id AND bookings.user_id=$1`, userID)
-
-	_, err := h.DB.Exec(`DELETE FROM users WHERE id=$1`, userID)
+	// Free the seats before the bookings lose their user_id, which is how their tickets
+	// are found. Tickets already used or missed are kept as history.
+	tx, err := h.DB.Beginx()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete account"})
+		respondError(c, "delete account", err)
+		return
+	}
+	defer tx.Rollback()
+	for _, query := range []string{
+		`UPDATE tickets t SET status='cancelled', updated_at=NOW() FROM bookings b
+			WHERE b.id=t.booking_id AND b.user_id=$1 AND t.status='active'`,
+		`UPDATE bookings SET status='cancelled', user_id=NULL, updated_at=NOW() WHERE user_id=$1`,
+		`DELETE FROM users WHERE id=$1`,
+	} {
+		if _, err := tx.Exec(query, userID); err != nil {
+			respondError(c, "delete account", err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		respondError(c, "delete account", err)
 		return
 	}
 

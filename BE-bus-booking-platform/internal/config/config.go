@@ -23,6 +23,7 @@ type Config struct {
 	AWSRegion         string
 	AppURL            string
 	CORSAllowedOrigin string
+	SuperAdminPassword string
 }
 
 func Load() *Config {
@@ -43,6 +44,7 @@ func Load() *Config {
 		AWSRegion:          getEnv("AWS_REGION", "us-east-1"),
 		AppURL:             getEnv("APP_URL", "http://localhost:5173"),
 		CORSAllowedOrigin:  getEnv("CORS_ALLOWED_ORIGIN", "*"),
+		SuperAdminPassword: getEnv("SUPER_ADMIN_PASSWORD", ""),
 	}
 	return cfg
 }

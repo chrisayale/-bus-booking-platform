@@ -30,6 +30,7 @@ interface RecentTicket {
 export default function Counter() {
   const [journeys, setJourneys] = useState<Journey[]>([])
   const [journeyId, setJourneyId] = useState("")
+  const [classId, setClassId] = useState("")
   const [bookedSeats, setBookedSeats] = useState<string[]>([])
   const [seats, setSeats] = useState<SeatDraft[]>([])
   const [seatNumber, setSeatNumber] = useState("")
@@ -44,13 +45,20 @@ export default function Counter() {
   const [recentTickets, setRecentTickets] = useState<RecentTicket[]>([])
 
   const selectedJourney = journeys.find((j) => j.id === journeyId)
+  const isBoat = selectedJourney?.vehicle_type === "bateau"
+  const boatClasses = isBoat ? selectedJourney?.bus?.classes ?? [] : []
+  const selectedClass = boatClasses.find((cls) => cls.id === classId)
+
+  const fetchJourneys = () => {
+    api.get<Journey[]>("/journeys").then((data) => setJourneys(Array.isArray(data) ? data : [])).catch(console.error)
+  }
 
   const fetchRecentTickets = () => {
     api.get<RecentTicket[]>("/tickets").then((data) => setRecentTickets((Array.isArray(data) ? data : []).slice(0, 15))).catch(console.error)
   }
 
   useEffect(() => {
-    api.get<Journey[]>("/journeys").then((data) => setJourneys(Array.isArray(data) ? data : [])).catch(console.error)
+    fetchJourneys()
     fetchRecentTickets()
   }, [])
 
@@ -65,14 +73,21 @@ export default function Counter() {
   }, [journeyId])
 
   const takenSeats = new Set([...bookedSeats, ...seats.map((s) => s.seat_number)])
+  // Each class of a boat has its own seats (VIP-1, VIP-2...): propose the first free one
+  const classFreeSeats = (selectedClass?.free_seats ?? []).filter((seat) => !takenSeats.has(seat))
+  const chosenSeat = isBoat && !classFreeSeats.includes(seatNumber) ? classFreeSeats[0] ?? "" : seatNumber
 
   const handleAddSeat = () => {
-    if (!seatNumber || !passengerName) return
-    if (takenSeats.has(seatNumber)) {
-      setError(`Le siège ${seatNumber} est déjà pris`)
+    if (!chosenSeat || !passengerName) return
+    if (selectedClass && seats.length >= selectedClass.available_seats) {
+      setError(`Il ne reste que ${selectedClass.available_seats} place(s) en classe ${selectedClass.name}`)
       return
     }
-    setSeats([...seats, { seat_number: seatNumber, passenger_name: passengerName, passenger_phone: passengerPhone }])
+    if (takenSeats.has(chosenSeat)) {
+      setError(`Le siège ${chosenSeat} est déjà pris`)
+      return
+    }
+    setSeats([...seats, { seat_number: chosenSeat, passenger_name: passengerName, passenger_phone: passengerPhone }])
     setSeatNumber("")
     setPassengerName("")
     setPassengerPhone("")
@@ -88,12 +103,21 @@ export default function Counter() {
       setError("Sélectionnez un voyage, ajoutez au moins un passager, et renseignez le nom du client")
       return
     }
+    if (isBoat && !selectedClass) {
+      setError("Choisissez une classe pour ce bateau")
+      return
+    }
+    if (selectedClass && seats.length > selectedClass.available_seats) {
+      setError(`Il ne reste que ${selectedClass.available_seats} place(s) en classe ${selectedClass.name}`)
+      return
+    }
     setSubmitting(true)
     setError(null)
     try {
       const email = guestEmail || `guichet+${Date.now()}@ayaletrans.local`
-      const data = await api.post<{ booking: Booking }>("/guest/checkout", {
+      const data = await api.post<{ booking: Booking }>("/counter/checkout", {
         journey_id: journeyId,
+        class_id: selectedClass?.id,
         guest_email: email,
         guest_name: guestName,
         seats: seats.map((s) => ({
@@ -104,6 +128,7 @@ export default function Counter() {
       })
             setConfirmedBooking(data.booking)
       fetchRecentTickets()
+      fetchJourneys() // refresh the seats left in each class
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -114,6 +139,7 @@ export default function Counter() {
   const handleNewSale = () => {
     setConfirmedBooking(null)
     setJourneyId("")
+    setClassId("")
     setSeats([])
     setGuestName("")
     setGuestEmail("")
@@ -154,7 +180,7 @@ export default function Counter() {
     return (
       <div className="max-w-2xl mx-auto space-y-6">
         <div className="bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded-lg text-sm">
-          Réservation confirmée — {confirmedBooking.booking_reference}
+          Vente enregistrée, {confirmedBooking.total_amount} USD encaissés — {confirmedBooking.booking_reference}
         </div>
         <div className="space-y-4">
           {confirmedBooking.tickets?.map((ticket) => (
@@ -217,7 +243,7 @@ export default function Counter() {
           <label className="text-sm font-medium text-gray-700">Voyage</label>
           <select
             value={journeyId}
-            onChange={(e) => { setJourneyId(e.target.value); setSeats([]) }}
+            onChange={(e) => { setJourneyId(e.target.value); setClassId(""); setSeats([]); setError(null) }}
             className="mt-1 w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500"
           >
             <option value="">Sélectionner un voyage</option>
@@ -229,6 +255,34 @@ export default function Counter() {
           </select>
         </div>
 
+        {isBoat && (
+          <div>
+            <p className="text-sm font-medium text-gray-700">Classe</p>
+            {boatClasses.length === 0 ? (
+              <p className="mt-1 text-sm text-amber-700">Aucune classe n'est en vente sur ce bateau</p>
+            ) : (
+              <div className="mt-1 grid sm:grid-cols-3 gap-2">
+                {boatClasses.map((cls) => (
+                  <button
+                    key={cls.id}
+                    type="button"
+                    disabled={cls.available_seats <= 0}
+                    aria-pressed={cls.id === classId}
+                    onClick={() => { if (cls.id !== classId) setSeats([]); setClassId(cls.id); setSeatNumber(""); setError(null) }}
+                    className={`p-3 border-2 rounded-lg text-left transition disabled:opacity-50 disabled:cursor-not-allowed ${
+                      cls.id === classId ? "border-purple-500 bg-purple-50" : "border-gray-200 hover:border-purple-300"
+                    }`}
+                  >
+                    <span className="block text-sm font-medium">{cls.name}</span>
+                    <span className="block text-lg font-bold text-purple-600">{cls.price} USD</span>
+                    <span className="block text-xs text-gray-500">{cls.available_seats > 0 ? `${cls.available_seats} places` : "Complet"}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {selectedJourney && (
           <p className="text-xs text-gray-400">
             {bookedSeats.length + seats.length} / {selectedJourney.bus?.capacity ?? "?"} sièges occupés
@@ -236,13 +290,26 @@ export default function Counter() {
         )}
 
         <div className="grid grid-cols-3 gap-2">
-          <input
-            type="text"
-            placeholder="N° siège"
-            value={seatNumber}
-            onChange={(e) => setSeatNumber(e.target.value)}
-            className="px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500"
-          />
+          {isBoat ? (
+            <select
+              aria-label="Siège"
+              value={chosenSeat}
+              disabled={!selectedClass}
+              onChange={(e) => setSeatNumber(e.target.value)}
+              className="px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
+            >
+              {classFreeSeats.length === 0 && <option value="">N° siège</option>}
+              {classFreeSeats.map((seat) => <option key={seat} value={seat}>{seat}</option>)}
+            </select>
+          ) : (
+            <input
+              type="text"
+              placeholder="N° siège"
+              value={seatNumber}
+              onChange={(e) => setSeatNumber(e.target.value)}
+              className="px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          )}
           <input
             type="text"
             placeholder="Nom passager"
@@ -260,7 +327,7 @@ export default function Counter() {
         </div>
         <button
           onClick={handleAddSeat}
-          disabled={!journeyId}
+          disabled={!journeyId || (isBoat && !selectedClass)}
           className="flex items-center gap-1.5 px-3 py-2 bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-lg transition text-sm font-medium disabled:opacity-50"
         >
           <Plus className="h-4 w-4" /> Ajouter le passager
@@ -276,6 +343,12 @@ export default function Counter() {
                 </button>
               </div>
             ))}
+            {selectedClass && (
+              <div className="flex items-center justify-between pt-3 font-semibold">
+                <span>Total — {selectedClass.name} × {seats.length}</span>
+                <span className="text-purple-600">{selectedClass.price * seats.length} USD</span>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -308,7 +381,7 @@ export default function Counter() {
         disabled={submitting}
         className="w-full py-3 bg-blue-600 text-white rounded-lg font-semibold hover:bg-blue-700 transition disabled:opacity-50"
       >
-        {submitting ? "Traitement..." : "Confirmer la vente"}
+        {submitting ? "Traitement..." : "Argent reçu : confirmer la vente"}
       </button>
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">

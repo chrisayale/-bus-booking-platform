@@ -48,12 +48,14 @@ type Bus struct {
 	RegistrationNumber string          `db:"registration_number" json:"registration_number"`
 	Capacity           int             `db:"capacity" json:"capacity"`
 	SeatConfiguration  json.RawMessage `db:"seat_configuration" json:"seat_configuration"`
+	VehicleType        string          `db:"vehicle_type" json:"vehicle_type"`
 	IsActive           bool            `db:"is_active" json:"is_active"`
 	ImageURL           *string         `db:"image_url" json:"image_url,omitempty"`
 	DriverName         *string         `db:"driver_name" json:"driver_name,omitempty"`
 	CreatedAt          time.Time       `db:"created_at" json:"created_at"`
 	UpdatedAt          time.Time       `db:"updated_at" json:"updated_at"`
 	AvailableSeats     *int            `db:"-" json:"available_seats,omitempty"`
+	Classes            []Class         `db:"-" json:"classes,omitempty"`
 }
 
 // SeatConfig is a typed helper for seat_configuration JSON
@@ -63,18 +65,47 @@ type SeatConfig struct {
 	Layout  string `json:"layout"`
 }
 
+// Class represents a class on a bateau (or future bus/moto classes)
+type Class struct {
+	ID                 string          `db:"id" json:"id"`
+	BusID              string          `db:"bus_id" json:"bus_id"`
+	Name               string          `db:"name" json:"name"`
+	Price              float64         `db:"price" json:"price"`
+	AvailableSeats     int             `db:"available_seats" json:"available_seats"`
+	TotalSeats         int             `db:"total_seats" json:"total_seats,omitempty"` // this and below: set for a journey only
+	SeatPrefix         string          `db:"-" json:"seat_prefix,omitempty"`
+	FreeSeats          []string        `db:"-" json:"free_seats,omitempty"`
+	SeatConfiguration  json.RawMessage `db:"seat_configuration" json:"seat_configuration,omitempty"`
+	IsActive           bool            `db:"is_active" json:"is_active"`
+	CreatedAt          time.Time       `db:"created_at" json:"created_at"`
+	UpdatedAt          time.Time       `db:"updated_at" json:"updated_at"`
+}
+
 // Route represents an origin → destination path
 type Route struct {
-	ID             string    `db:"id" json:"id"`
-	OrganizationID string    `db:"organization_id" json:"organization_id"`
-	Name           string    `db:"name" json:"name"`
-	Origin         string    `db:"origin" json:"origin"`
-	Destination    string    `db:"destination" json:"destination"`
-	BasePrice      float64   `db:"base_price" json:"base_price"`
-	IsActive       bool      `db:"is_active" json:"is_active"`
-	CreatedAt      time.Time `db:"created_at" json:"created_at"`
-	UpdatedAt      time.Time `db:"updated_at" json:"updated_at"`
-	Stops          []Stop    `db:"-" json:"stops,omitempty"`
+	ID             string              `db:"id" json:"id"`
+	OrganizationID string              `db:"organization_id" json:"organization_id"`
+	Name           string              `db:"name" json:"name"`
+	Origin         string              `db:"origin" json:"origin"`
+	Destination    string              `db:"destination" json:"destination"`
+	BasePrice      float64             `db:"base_price" json:"base_price"`
+	VehicleType    string              `db:"vehicle_type" json:"vehicle_type"`
+	IsActive       bool                `db:"is_active" json:"is_active"`
+	CreatedAt      time.Time           `db:"created_at" json:"created_at"`
+	UpdatedAt      time.Time           `db:"updated_at" json:"updated_at"`
+	Stops          []Stop              `db:"-" json:"stops,omitempty"`
+	ClassPrices    []RouteClassPrice   `db:"-" json:"class_prices,omitempty"`
+}
+
+// RouteClassPrice represents per-class pricing for bateau routes
+type RouteClassPrice struct {
+	ID        string    `db:"id" json:"id"`
+	RouteID   string    `db:"route_id" json:"route_id"`
+	ClassName string    `db:"class_name" json:"class_name"`
+	ClassCode string    `db:"class_code" json:"class_code"`
+	Price     float64   `db:"price" json:"price"`
+	CreatedAt time.Time `db:"created_at" json:"created_at"`
+	UpdatedAt time.Time `db:"updated_at" json:"updated_at"`
 }
 
 // Stop represents an intermediary stop on a route
@@ -100,6 +131,7 @@ type Journey struct {
 	ArrivalDate    string        `db:"arrival_date" json:"arrival_date"`
 	ArrivalTime    string        `db:"arrival_time" json:"arrival_time"`
 	Status         string        `db:"status" json:"status"`
+	VehicleType    string        `db:"vehicle_type" json:"vehicle_type"`
 	CreatedAt      time.Time     `db:"created_at" json:"created_at"`
 	UpdatedAt      time.Time     `db:"updated_at" json:"updated_at"`
 	Route          *Route        `db:"-" json:"route,omitempty"`
@@ -115,9 +147,9 @@ type Booking struct {
 	GuestEmail       *string    `db:"guest_email" json:"guest_email,omitempty"`
 	GuestName        *string    `db:"guest_name" json:"guest_name,omitempty"`
 	TotalAmount      float64    `db:"total_amount" json:"total_amount"`
-	Status           string     `db:"status" json:"status"`
-	PaymentMethod    string     `db:"payment_method" json:"payment_method,omitempty"`
-	ExpiresAt        *time.Time `db:"expires_at" json:"expires_at,omitempty"`
+	Status           string      `db:"status" json:"status"`
+	PaymentMethod    *string     `db:"payment_method" json:"payment_method,omitempty"`
+	ExpiresAt        *time.Time  `db:"expires_at" json:"expires_at,omitempty"`
 	FirstPassengerName string   `db:"first_passenger_name" json:"-"`
 	CreatedAt        time.Time  `db:"created_at" json:"created_at"`
 	UpdatedAt        time.Time  `db:"updated_at" json:"updated_at"`
@@ -158,7 +190,10 @@ type Ticket struct {
 	DownloadTokenExpiresAt *time.Time `db:"download_token_expires_at" json:"-"`
 	CreatedAt              time.Time  `db:"created_at" json:"created_at"`
 	UpdatedAt              time.Time  `db:"updated_at" json:"updated_at"`
+	PaymentValidated       bool       `db:"payment_validated" json:"payment_validated"`
+	ClassID                *string    `db:"class_id" json:"class_id,omitempty"`
 	Journey                *Journey   `db:"-" json:"journey,omitempty"`
+	Class                  *Class     `db:"-" json:"class,omitempty"`
 }
 
 // Request/Response types
@@ -194,14 +229,16 @@ type BookRequest struct {
 	Seats      []BookSeat `json:"seats" binding:"required,min=1"`
 	GuestEmail *string    `json:"guest_email"`
 	GuestName  *string    `json:"guest_name"`
+	ClassID    *string    `json:"class_id"` // required for bateau
 }
 
 type BookSeat struct {
-	SeatNumber     string `json:"seat_number" binding:"required"`
-	PassengerName  string `json:"passenger_name" binding:"required"`
-	PassengerPhone string `json:"passenger_phone"`
-	BoardingStopID string `json:"boarding_stop_id"`
-	DropoffStopID  string `json:"dropoff_stop_id"`
+	SeatNumber     string  `json:"seat_number" binding:"required"`
+	PassengerName  string  `json:"passenger_name" binding:"required"`
+	PassengerPhone string  `json:"passenger_phone"`
+	BoardingStopID string  `json:"boarding_stop_id"`
+	DropoffStopID  string  `json:"dropoff_stop_id"`
+	ClassID        *string `json:"class_id"` // required for bateau
 }
 
 type CreateBusRequest struct {
@@ -210,6 +247,8 @@ type CreateBusRequest struct {
 	SeatConfiguration  string `json:"seat_configuration"`
 	ImageURL           string `json:"image_url"`
 	DriverName         string `json:"driver_name"`
+	VehicleType        string `json:"vehicle_type"` // "bus", "moto", "bateau" - default "bus"
+	Classes            []CreateClassRequest `json:"classes,omitempty"` // for bateau
 }
 
 type UpdateBusRequest struct {
@@ -221,11 +260,19 @@ type UpdateBusRequest struct {
 }
 
 type CreateRouteRequest struct {
-	Name        string       `json:"name" binding:"required"`
-	Origin      string       `json:"origin" binding:"required"`
-	Destination string       `json:"destination" binding:"required"`
-	BasePrice   float64      `json:"base_price" binding:"required,min=0"`
-	Stops       []CreateStop `json:"stops"`
+	Name        string              `json:"name" binding:"required"`
+	Origin      string              `json:"origin" binding:"required"`
+	Destination string              `json:"destination" binding:"required"`
+	BasePrice   float64             `json:"base_price" binding:"min=0"` // bateau: cheapest class
+	VehicleType string              `json:"vehicle_type" binding:"required,oneof=bus moto bateau"`
+	Stops       []CreateStop        `json:"stops"`
+	ClassPrices []CreateRouteClassPrice `json:"class_prices,omitempty"` // for bateau
+}
+
+type CreateRouteClassPrice struct {
+	ClassName string  `json:"class_name"`
+	ClassID   string  `json:"class_id"` // alternative to class_name
+	Price     float64 `json:"price"`
 }
 
 type CreateStop struct {
@@ -237,17 +284,37 @@ type CreateStop struct {
 }
 
 type CreateJourneyRequest struct {
-	RouteID       string `json:"route_id" binding:"required"`
-	BusID         string `json:"bus_id" binding:"required"`
-	DepartureDate string `json:"departure_date" binding:"required"`
-	DepartureTime string `json:"departure_time" binding:"required"`
-	ArrivalDate   string `json:"arrival_date" binding:"required"`
-	ArrivalTime   string `json:"arrival_time" binding:"required"`
+	RouteID       string             `json:"route_id" binding:"required"`
+	BusID         string             `json:"bus_id" binding:"required"`
+	DepartureDate string             `json:"departure_date" binding:"required"`
+	DepartureTime string             `json:"departure_time" binding:"required"`
+	ArrivalDate   string             `json:"arrival_date" binding:"required"`
+	ArrivalTime   string             `json:"arrival_time" binding:"required"`
+	VehicleType   string             `json:"vehicle_type"`           // optional, derived from bus
+	ClassPrices   map[string]float64 `json:"class_prices,omitempty"` // class_id -> price for bateau
 }
 
 type QRScanRequest struct {
 	QRToken   string `json:"qr_token" binding:"required"`
 	JourneyID string `json:"journey_id" binding:"required"`
+	// PaymentReceived confirms that the agent has just been paid for an unpaid booking
+	PaymentReceived bool `json:"payment_received"`
+}
+
+// Class request/response types
+type CreateClassRequest struct {
+	Name              string  `json:"name" binding:"required"`
+	Price             float64 `json:"price"`
+	AvailableSeats    int     `json:"available_seats" binding:"required,min=1"`
+	SeatConfiguration string  `json:"seat_configuration"`
+}
+
+type UpdateClassRequest struct {
+	Name              *string  `json:"name"`
+	Price             *float64 `json:"price"`
+	AvailableSeats    *int     `json:"available_seats"`
+	SeatConfiguration *string  `json:"seat_configuration"`
+	IsActive          *bool    `json:"is_active"`
 }
 
 // Helper for nullable string

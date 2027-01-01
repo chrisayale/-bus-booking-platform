@@ -21,13 +21,23 @@ function getNestedValue(obj: TranslationValue, path: string): string {
   return typeof current === "string" ? current : path
 }
 
+function interpolate(template: string, params: Record<string, string | number>): string {
+  return template.replace(/\{\{(\w+)\}\}/g, (match, key) => {
+    return params[key] !== undefined ? String(params[key]) : match
+  })
+}
+
 export function useTranslate() {
   const { locale, dir } = useContext(LanguageContext)
 
-  const t = (key: string): string => {
+  const t = (key: string, params?: Record<string, string | number>): string => {
     const langTranslations = translations[locale]
     if (!langTranslations) return key
-    return getNestedValue(langTranslations as unknown as TranslationValue, key)
+    const value = getNestedValue(langTranslations as unknown as TranslationValue, key)
+    if (params) {
+      return interpolate(value, params)
+    }
+    return value
   }
 
   return { t, locale, dir }

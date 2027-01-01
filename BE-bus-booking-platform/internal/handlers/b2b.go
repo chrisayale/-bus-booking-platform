@@ -11,9 +11,11 @@ import (
 	"math/big"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/bus-booking/BE-bus-booking-platform/internal/models"
+	"github.com/bus-booking/BE-bus-booking-platform/internal/payments"
 	"github.com/bus-booking/BE-bus-booking-platform/internal/services"
 	"github.com/bus-booking/BE-bus-booking-platform/internal/utils"
 	"github.com/bus-booking/BE-bus-booking-platform/internal/whatsapp"
@@ -40,14 +42,34 @@ func NewB2BHandler(db *sqlx.DB, storageSvc services.StorageService, jwtSecret st
 func (h *B2BHandler) CreateBus(c *gin.Context) {
 	var req models.CreateBusRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
+		log.Printf("DEBUG CreateBus: Bind error: %v", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	log.Printf("DEBUG CreateBus: Parsed req: VehicleType=%s, Classes=%+v", req.VehicleType, req.Classes)
 
 	orgID := c.GetString("org_id")
 	if orgID == "" {
 		c.JSON(http.StatusForbidden, gin.H{"error": "no organization found"})
 		return
+	}
+
+	// Validate vehicle_type
+	vehicleType := req.VehicleType
+	if vehicleType == "" {
+		vehicleType = "bus"
+	}
+	validTypes := map[string]bool{"bus": true, "moto": true, "bateau": true}
+	if !validTypes[vehicleType] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid vehicle_type: must be bus, moto, or bateau"})
+		return
+	}
+
+	if vehicleType == "bateau" {
+		if err := validateBoatClasses(req.Classes, req.Capacity); err != nil {
+			respondError(c, "create bus", err)
+			return
+		}
 	}
 
 	seatCfg := req.SeatConfiguration
@@ -56,18 +78,53 @@ func (h *B2BHandler) CreateBus(c *gin.Context) {
 		seatCfg = string(cfg)
 	}
 
+	// The boat and its classes are created together or not at all
+	tx, err := h.DB.Beginx()
+	if err != nil {
+		respondError(c, "create bus", err)
+		return
+	}
+	defer tx.Rollback()
+
 	var bus models.Bus
-	err := h.DB.QueryRowx(`
-		INSERT INTO buses (organization_id, registration_number, capacity, seat_configuration, image_url, driver_name)
-		VALUES ($1, $2, $3, $4::jsonb, $5, $6)
-		RETURNING id, organization_id, registration_number, capacity, seat_configuration, is_active, image_url, driver_name, created_at, updated_at`,
-		orgID, req.RegistrationNumber, req.Capacity, seatCfg, models.NullString(req.ImageURL), models.NullString(req.DriverName),
+	err = tx.QueryRowx(`
+		INSERT INTO buses (organization_id, registration_number, capacity, seat_configuration, vehicle_type, image_url, driver_name)
+		VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+		RETURNING id, organization_id, registration_number, capacity, seat_configuration, vehicle_type, is_active, image_url, driver_name, created_at, updated_at`,
+		orgID, req.RegistrationNumber, req.Capacity, seatCfg, vehicleType, models.NullString(req.ImageURL), models.NullString(req.DriverName),
 	).StructScan(&bus)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create bus: " + err.Error()})
 		return
 	}
 
+	// If bateau with classes, create classes
+	log.Printf("DEBUG CreateBus: vehicleType=%s, Classes count=%d", vehicleType, len(req.Classes))
+	if vehicleType == "bateau" && len(req.Classes) > 0 {
+		log.Printf("DEBUG CreateBus: Creating %d classes for bus %s", len(req.Classes), bus.ID)
+		for _, cls := range req.Classes {
+			log.Printf("DEBUG CreateBus: Class=%s, Price=%f, Seats=%d", cls.Name, cls.Price, cls.AvailableSeats)
+			seatCfg := cls.SeatConfiguration
+			if seatCfg == "" {
+				seatCfg = "null"
+			}
+			_, err = tx.Exec(`
+				INSERT INTO classes (bus_id, name, price, available_seats, seat_configuration)
+				VALUES ($1, $2, $3, $4, $5::jsonb)`,
+				bus.ID, cls.Name, cls.Price, cls.AvailableSeats, seatCfg,
+			)
+			if err != nil {
+				log.Printf("DEBUG CreateBus: Error creating class: %v", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create class: " + err.Error()})
+				return
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		respondError(c, "create bus", err)
+		return
+	}
 	c.JSON(http.StatusCreated, bus)
 }
 
@@ -79,6 +136,16 @@ func (h *B2BHandler) ListBuses(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list buses"})
 		return
 	}
+
+	// For bateau vehicles, load their classes
+	for i := range buses {
+		if buses[i].VehicleType == "bateau" {
+			classes := []models.Class{}
+			h.DB.Select(&classes, `SELECT * FROM classes WHERE bus_id=$1 AND is_active=true ORDER BY price`, buses[i].ID)
+			buses[i].Classes = classes
+		}
+	}
+
 	c.JSON(http.StatusOK, buses)
 }
 
@@ -91,6 +158,14 @@ func (h *B2BHandler) GetBus(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "bus not found"})
 		return
 	}
+
+	// For bateau vehicles, load their classes
+	if bus.VehicleType == "bateau" {
+		classes := []models.Class{}
+		h.DB.Select(&classes, `SELECT * FROM classes WHERE bus_id=$1 AND is_active=true ORDER BY price`, bus.ID)
+		bus.Classes = classes
+	}
+
 	c.JSON(http.StatusOK, bus)
 }
 
@@ -118,7 +193,7 @@ func (h *B2BHandler) UpdateBus(c *gin.Context) {
 			driver_name=$5,
 			updated_at=NOW()
 		WHERE id=$6 AND organization_id=$7
-		RETURNING id, organization_id, registration_number, capacity, seat_configuration, is_active, image_url, driver_name, created_at, updated_at`,
+		RETURNING id, organization_id, registration_number, capacity, seat_configuration, vehicle_type, is_active, image_url, driver_name, created_at, updated_at`,
 		req.RegistrationNumber, req.Capacity, seatCfg, models.NullString(req.ImageURL), models.NullString(req.DriverName), id, orgID,
 	).StructScan(&bus)
 	if err != nil {
@@ -153,6 +228,19 @@ func (h *B2BHandler) CreateRoute(c *gin.Context) {
 		return
 	}
 
+	// Validate vehicle_type
+	validTypes := map[string]bool{"bus": true, "moto": true, "bateau": true}
+	if !validTypes[req.VehicleType] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid vehicle_type: must be bus, moto, or bateau"})
+		return
+	}
+
+	// A boat route takes its base price from its cheapest class
+	if req.VehicleType != "bateau" && req.BasePrice == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "base_price is required"})
+		return
+	}
+
 	orgID := c.GetString("org_id")
 
 	tx, err := h.DB.Beginx()
@@ -164,10 +252,10 @@ func (h *B2BHandler) CreateRoute(c *gin.Context) {
 
 	var route models.Route
 	err = tx.QueryRowx(`
-		INSERT INTO routes (organization_id, name, origin, destination, base_price)
-		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, organization_id, name, origin, destination, base_price, is_active, created_at, updated_at`,
-		orgID, req.Name, req.Origin, req.Destination, req.BasePrice,
+		INSERT INTO routes (organization_id, name, origin, destination, base_price, vehicle_type)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id, organization_id, name, origin, destination, base_price, vehicle_type, is_active, created_at, updated_at`,
+		orgID, req.Name, req.Origin, req.Destination, req.BasePrice, req.VehicleType,
 	).StructScan(&route)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create route: " + err.Error()})
@@ -189,7 +277,17 @@ func (h *B2BHandler) CreateRoute(c *gin.Context) {
 		route.Stops = append(route.Stops, s)
 	}
 
-	tx.Commit()
+	if req.VehicleType == "bateau" {
+		if err := saveRouteClassPrices(tx, &route, req.ClassPrices); err != nil {
+			respondError(c, "create route", err)
+			return
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		respondError(c, "create route", err)
+		return
+	}
 	c.JSON(http.StatusCreated, route)
 }
 
@@ -202,11 +300,18 @@ func (h *B2BHandler) ListRoutes(c *gin.Context) {
 		return
 	}
 
-	// Fetch stops for each route
+	// Fetch stops and class prices for each route
 	for i := range routes {
 		stops := []models.Stop{}
 		h.DB.Select(&stops, `SELECT * FROM route_stops WHERE route_id = $1 ORDER BY stop_order`, routes[i].ID)
 		routes[i].Stops = stops
+
+		// For bateau routes, fetch class prices
+		if routes[i].VehicleType == "bateau" {
+			classPrices := []models.RouteClassPrice{}
+			h.DB.Select(&classPrices, `SELECT * FROM route_class_prices WHERE route_id = $1 ORDER BY price, class_name`, routes[i].ID)
+			routes[i].ClassPrices = classPrices
+		}
 	}
 
 	c.JSON(http.StatusOK, routes)
@@ -224,6 +329,14 @@ func (h *B2BHandler) GetRoute(c *gin.Context) {
 	stops := []models.Stop{}
 	h.DB.Select(&stops, `SELECT * FROM route_stops WHERE route_id = $1 ORDER BY stop_order`, route.ID)
 	route.Stops = stops
+
+	// For bateau routes, fetch class prices
+	if route.VehicleType == "bateau" {
+		classPrices := []models.RouteClassPrice{}
+		h.DB.Select(&classPrices, `SELECT * FROM route_class_prices WHERE route_id = $1 ORDER BY price, class_name`, route.ID)
+		route.ClassPrices = classPrices
+	}
+
 	c.JSON(http.StatusOK, route)
 }
 
@@ -267,18 +380,43 @@ func (h *B2BHandler) CreateJourney(c *gin.Context) {
 		return
 	}
 
+	// Get vehicle_type from bus
+	var vehicleType string
+	h.DB.Get(&vehicleType, `SELECT vehicle_type FROM buses WHERE id=$1`, req.BusID)
+	if vehicleType == "" {
+		vehicleType = "bus"
+	}
+
+	tx, err := h.DB.Beginx()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "transaction failed"})
+		return
+	}
+	defer tx.Rollback()
+
 	var journey models.Journey
-	err := h.DB.QueryRowx(`
-		INSERT INTO journeys (organization_id, route_id, bus_id, departure_date, departure_time, arrival_date, arrival_time)
-		VALUES ($1, $2, $3, $4, $5::time, $6, $7::time)
-		RETURNING id, organization_id, route_id, bus_id, departure_date, departure_time, arrival_date, arrival_time, status, created_at, updated_at`,
-		orgID, req.RouteID, req.BusID, req.DepartureDate, req.DepartureTime, req.ArrivalDate, req.ArrivalTime,
+	err = tx.QueryRowx(`
+		INSERT INTO journeys (organization_id, route_id, bus_id, departure_date, departure_time, arrival_date, arrival_time, vehicle_type)
+		VALUES ($1, $2, $3, $4, $5::time, $6, $7::time, $8)
+		RETURNING id, organization_id, route_id, bus_id, departure_date, departure_time, arrival_date, arrival_time, status, vehicle_type, created_at, updated_at`,
+		orgID, req.RouteID, req.BusID, req.DepartureDate, req.DepartureTime, req.ArrivalDate, req.ArrivalTime, vehicleType,
 	).StructScan(&journey)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create journey: " + err.Error()})
 		return
 	}
 
+	if vehicleType == "bateau" {
+		if err := saveJourneyClassPrices(tx, journey.ID, req.BusID, req.ClassPrices); err != nil {
+			respondError(c, "create journey", err)
+			return
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		respondError(c, "create journey", err)
+		return
+	}
 	c.JSON(http.StatusCreated, journey)
 }
 
@@ -289,7 +427,7 @@ func (h *B2BHandler) ListJourneys(c *gin.Context) {
 		SELECT id, organization_id, route_id, bus_id,
 			departure_date::text, departure_time::text,
 			arrival_date::text, arrival_time::text,
-			status, created_at, updated_at
+			status, vehicle_type, created_at, updated_at
 		FROM journeys WHERE organization_id = $1 ORDER BY departure_date DESC, departure_time DESC`, orgID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list journeys"})
@@ -303,8 +441,16 @@ func (h *B2BHandler) ListJourneys(c *gin.Context) {
 			journeys[i].Route = &route
 		}
 		var bus models.Bus
-		if err := h.DB.Get(&bus, `SELECT id, registration_number, capacity FROM buses WHERE id=$1`, journeys[i].BusID); err == nil {
+		if err := h.DB.Get(&bus, `SELECT id, registration_number, capacity, vehicle_type FROM buses WHERE id=$1`, journeys[i].BusID); err == nil {
 			journeys[i].Bus = &bus
+		}
+		// For bateau journeys, load classes with the price and seats that apply to the journey
+		if journeys[i].VehicleType == "bateau" && journeys[i].Bus != nil {
+			classes, err := models.JourneyClasses(h.DB, journeys[i].ID)
+			if err != nil {
+				log.Printf("ListJourneys: failed to load classes of journey %s: %v", journeys[i].ID, err)
+			}
+			journeys[i].Bus.Classes = classes
 		}
 	}
 
@@ -986,6 +1132,9 @@ func (h *B2BHandler) ScanTicket(c *gin.Context) {
 	case "cancelled":
 		c.JSON(http.StatusBadRequest, gin.H{"error": "ticket is cancelled"})
 		return
+	case "refunded":
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ticket is refunded"})
+		return
 	}
 
 	// Check if journey already departed (support both "HH:MM:SS" and "HH:MM" formats)
@@ -1003,17 +1152,240 @@ func (h *B2BHandler) ScanTicket(c *gin.Context) {
 		}
 	}
 
-	// Mark as checked in
-	_, err = h.DB.Exec(`UPDATE tickets SET status='checked_in', checked_in_at=NOW(), updated_at=NOW() WHERE id=$1`, ticket.ID)
+	tx, err := h.DB.Beginx()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to check in ticket"})
+		respondError(c, "check in ticket", err)
 		return
 	}
+	defer tx.Rollback()
 
-	c.JSON(http.StatusOK, gin.H{
+	// Lock the booking: two agents must not both take the money
+	var booking struct {
+		Reference     string  `db:"booking_reference"`
+		Status        string  `db:"status"`
+		PaymentMethod string  `db:"payment_method"`
+		Amount        float64 `db:"amount"`
+	}
+	if err := tx.Get(&booking, `
+		SELECT booking_reference, status, COALESCE(payment_method, '') AS payment_method,
+			(SELECT COALESCE(SUM(price), 0) FROM tickets
+				WHERE booking_id = b.id AND status NOT IN ('cancelled', 'refunded')) AS amount
+		FROM bookings b WHERE id = $1 FOR UPDATE`, ticket.BookingID); err != nil {
+		respondError(c, "check in ticket", err)
+		return
+	}
+	paidNow := booking.Status == "pending"
+	if paidNow && !req.PaymentReceived {
+		c.JSON(http.StatusPaymentRequired, gin.H{
+			"error":             fmt.Sprintf("ticket not paid: %.2f USD to collect", booking.Amount),
+			"payment_required":  true,
+			"amount_due":        booking.Amount,
+			"booking_reference": booking.Reference,
+			"passenger":         ticket.PassengerName,
+			"seat":              ticket.SeatNumber,
+		})
+		return
+	}
+	if paidNow {
+		if err := payments.RecordCash(tx, ticket.BookingID, booking.Reference, booking.Amount); err != nil {
+			respondError(c, "record the payment", err)
+			return
+		}
+	}
+
+	// Mark as checked in, unless someone just did or the passenger just cancelled
+	result, err := tx.Exec(`UPDATE tickets SET status='checked_in', checked_in_at=NOW(), updated_at=NOW() WHERE id=$1 AND status='active'`, ticket.ID)
+	if err != nil {
+		respondError(c, "check in ticket", err)
+		return
+	}
+	if rows, _ := result.RowsAffected(); rows == 0 {
+		c.JSON(http.StatusConflict, gin.H{"error": "ticket already scanned or cancelled"})
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		respondError(c, "check in ticket", err)
+		return
+	}
+	if paidNow {
+		log.Printf("ScanTicket: user %s collected %.2f USD for booking %s", userID, booking.Amount, booking.Reference)
+	}
+
+	response := gin.H{
 		"message":   "check-in successful",
 		"passenger": ticket.PassengerName,
 		"seat":      ticket.SeatNumber,
 		"status":    "checked_in",
+		// Website bookings made before payments were tracked: nobody knows if they are paid
+		"payment_unknown": booking.Status == "confirmed" && booking.PaymentMethod == "",
+	}
+	if paidNow {
+		response["amount_collected"] = booking.Amount
+	}
+	c.JSON(http.StatusOK, response)
+}
+
+// ======================== CLASS MANAGEMENT (for bateau) ========================
+
+func (h *B2BHandler) CreateClass(c *gin.Context) {
+	busID := c.Param("busId")
+	orgID := c.GetString("org_id")
+
+	var req models.CreateClassRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	seatCfg := req.SeatConfiguration
+	if seatCfg == "" {
+		seatCfg = "null"
+	}
+
+	var class models.Class
+	err := changeClasses(h.DB, busID, orgID, true, func(tx *sqlx.Tx) error {
+		return tx.QueryRowx(`
+			INSERT INTO classes (bus_id, name, price, available_seats, seat_configuration)
+			VALUES ($1, $2, $3, $4, $5::jsonb)
+			RETURNING id, bus_id, name, price, available_seats, seat_configuration, is_active, created_at, updated_at`,
+			busID, strings.Join(strings.Fields(req.Name), " "), req.Price, req.AvailableSeats, seatCfg,
+		).StructScan(&class)
 	})
+	if err != nil {
+		respondClassError(c, "create class", err)
+		return
+	}
+
+	c.JSON(http.StatusCreated, class)
+}
+
+func (h *B2BHandler) ListClasses(c *gin.Context) {
+	busID := c.Param("busId")
+	orgID := c.GetString("org_id")
+
+	// Verify bus belongs to this org
+	var count int
+	h.DB.Get(&count, `SELECT COUNT(*) FROM buses WHERE id=$1 AND organization_id=$2`, busID, orgID)
+	if count == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "bus not found"})
+		return
+	}
+
+	classes := []models.Class{}
+	err := h.DB.Select(&classes, `SELECT * FROM classes WHERE bus_id=$1 ORDER BY price`, busID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list classes"})
+		return
+	}
+
+	c.JSON(http.StatusOK, classes)
+}
+
+func (h *B2BHandler) UpdateClass(c *gin.Context) {
+	classID := c.Param("id")
+	busID := c.Param("busId")
+	orgID := c.GetString("org_id")
+
+	var req models.UpdateClassRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Build dynamic update query
+	setParts := []string{}
+	args := []interface{}{}
+	argIdx := 1
+
+	if req.Name != nil {
+		setParts = append(setParts, fmt.Sprintf("name=$%d", argIdx))
+		args = append(args, strings.Join(strings.Fields(*req.Name), " "))
+		argIdx++
+	}
+	if req.Price != nil {
+		setParts = append(setParts, fmt.Sprintf("price=$%d", argIdx))
+		args = append(args, *req.Price)
+		argIdx++
+	}
+	if req.AvailableSeats != nil {
+		setParts = append(setParts, fmt.Sprintf("available_seats=$%d", argIdx))
+		args = append(args, *req.AvailableSeats)
+		argIdx++
+	}
+	if req.SeatConfiguration != nil {
+		setParts = append(setParts, fmt.Sprintf("seat_configuration=$%d::jsonb", argIdx))
+		args = append(args, *req.SeatConfiguration)
+		argIdx++
+	}
+	if req.IsActive != nil {
+		setParts = append(setParts, fmt.Sprintf("is_active=$%d", argIdx))
+		args = append(args, *req.IsActive)
+		argIdx++
+	}
+
+	if len(setParts) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no fields to update"})
+		return
+	}
+
+	setParts = append(setParts, "updated_at=NOW()")
+	args = append(args, classID, busID)
+
+	query := fmt.Sprintf(`
+		UPDATE classes SET %s
+		WHERE id=$%d AND bus_id=$%d
+		RETURNING id, bus_id, name, price, available_seats, seat_configuration, is_active, created_at, updated_at`,
+		strings.Join(setParts, ", "), argIdx, argIdx+1)
+
+	if req.Price != nil && *req.Price < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "class price cannot be negative"})
+		return
+	}
+
+	var class models.Class
+	checkLayout := req.Name != nil || req.AvailableSeats != nil || req.IsActive != nil
+	err := changeClasses(h.DB, busID, orgID, checkLayout, func(tx *sqlx.Tx) error {
+		err := tx.QueryRowx(query, args...).StructScan(&class)
+		if err == sql.ErrNoRows {
+			return errClassNotFound
+		}
+		return err
+	})
+	if err != nil {
+		respondClassError(c, "update class", err)
+		return
+	}
+
+	c.JSON(http.StatusOK, class)
+}
+
+func (h *B2BHandler) DeleteClass(c *gin.Context) {
+	classID := c.Param("id")
+	busID := c.Param("busId")
+	orgID := c.GetString("org_id")
+
+	err := changeClasses(h.DB, busID, orgID, true, func(tx *sqlx.Tx) error {
+		var sold bool
+		if err := tx.Get(&sold, `
+			SELECT EXISTS(SELECT 1 FROM tickets WHERE class_id::text = $1 AND status NOT IN ('cancelled', 'refunded'))`, classID); err != nil {
+			return err
+		}
+		if sold {
+			return inputError{"tickets were sold in this class: take it off sale (is_active=false) instead of deleting it"}
+		}
+		result, err := tx.Exec(`DELETE FROM classes WHERE id::text = $1 AND bus_id = $2`, classID, busID)
+		if err != nil {
+			return err
+		}
+		if rows, _ := result.RowsAffected(); rows == 0 {
+			return errClassNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		respondClassError(c, "delete class", err)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "class deleted"})
 }

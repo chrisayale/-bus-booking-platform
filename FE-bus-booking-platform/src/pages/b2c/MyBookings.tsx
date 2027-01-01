@@ -4,7 +4,7 @@ import { useEffect, useState } from "react"
 import { api } from "../../api/client"
 import { useTranslate } from "../../hooks/useTranslate"
 import type { Booking, Ticket } from "../../types"
-import { Ticket as TicketIcon, XCircle, Trash2, Download, Bus, User, Armchair, Clock, Printer } from "lucide-react"
+import { Ticket as TicketIcon, XCircle, Trash2, Download, Bus, User, Armchair, Clock, Printer, Anchor } from "lucide-react"
 import { QRCodeCanvas } from "qrcode.react"
 import { Link } from "react-router-dom"
 import { downloadTicketPdf } from "../../lib/ticketPdf"
@@ -115,7 +115,7 @@ export default function MyBookings() {
                     ticket={ticket}
                     booking={booking}
                     downloading={downloadingTickets.has(ticket.id)}
-                                        onDownload={() => handleDownload(ticket, booking, setDownloadingTickets)}
+                    onDownload={() => handleDownload(ticket, booking, setDownloadingTickets)}
                     onPrint={() => handleDownload(ticket, booking, setDownloadingTickets, "print")}
                     onCancel={() => cancelTicket(booking.id, ticket.id, ticket.status)}
                     statusLabel={statusLabel}
@@ -211,7 +211,7 @@ function TicketCard({
 }) {
   const { t } = useTranslate()
   const isActive = ticket.status === "active" || ticket.status === "checked_in"
-  const canCancel = (ticket.status === "active" || ticket.status === "checked_in" || ticket.status === "missed") && booking.status === "confirmed"
+  const canCancel = (ticket.status === "active" || ticket.status === "checked_in" || ticket.status === "missed") && (booking.status === "confirmed" || booking.status === "pending")
 
   const journey = ticket.journey
   const route = journey?.route
@@ -260,9 +260,15 @@ function TicketCard({
                 <span className="text-xs text-gray-400">{ticket.passenger_phone}</span>
               )}
             </div>
-            <div className="flex items-center gap-2 text-xs text-gray-500">
+            <div className="flex items-center gap-2 text-xs text-gray-500 flex-wrap">
               <Armchair className="h-3.5 w-3.5" />
               <span>Seat <strong className="text-gray-700">{ticket.seat_number}</strong></span>
+              {ticket.class && (
+                <span className="flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 rounded-full border border-blue-100 font-medium text-xs">
+                  <Anchor className="h-3 w-3" />
+                  {ticket.class.name}
+                </span>
+              )}
               <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${ticketStatusColors[ticket.status] || "bg-gray-100 text-gray-500"}`}>
                 {statusLabel(ticket.status)}
               </span>
