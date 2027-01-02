@@ -34,9 +34,7 @@ export default function Layout() {
                 group-hover:scale-110 transition-transform duration-200 shadow-sm">
                 <Bus className="h-5 w-5 text-white" aria-hidden="true" />
               </div>
-              <span className="text-lg font-bold text-gray-900">
-                Ayale<span className="text-travel-500">Trans</span>
-              </span>
+              <span className="text-lg font-bold text-gray-900">GUV</span>
             </Link>
 
             {/* Navigation */}

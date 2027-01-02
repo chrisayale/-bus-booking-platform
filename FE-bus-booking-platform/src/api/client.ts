@@ -1,4 +1,4 @@
-// API Client for AyaleTrans
+// API Client for GUV
 // Uses VITE_API_URL in production, falls back to Vite proxy (/api) in development
 
 // Get base URL from environment variable (set in Netlify)

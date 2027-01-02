@@ -42,7 +42,7 @@ func (s *EmailService) Send(to, subject, htmlBody string) error {
 
 func (s *EmailService) SendVerificationEmail(to, name, token string) error {
 	link := fmt.Sprintf("%s/auth/verify?token=%s", s.appURL, token)
-	subject := "Verify your BusBook account"
+	subject := "Verify your GUV account"
 
 	body, _ := renderTemplate(emailVerificationHTML, map[string]string{
 		"Name":   name,
@@ -55,7 +55,7 @@ func (s *EmailService) SendVerificationEmail(to, name, token string) error {
 
 func (s *EmailService) SendPasswordResetEmail(to, name, token string) error {
 	link := fmt.Sprintf("%s/auth/reset-password?token=%s", s.appURL, token)
-	subject := "Reset your BusBook password"
+	subject := "Reset your GUV password"
 
 	body, _ := renderTemplate(passwordResetHTML, map[string]string{
 		"Name":   name,
@@ -69,7 +69,7 @@ func (s *EmailService) SendPasswordResetEmail(to, name, token string) error {
 // SendTicketInvoice sends the tickets of a booking. amountDue is what is left to pay, or
 // empty when the booking is paid.
 func (s *EmailService) SendTicketInvoice(to, name, reference, amountDue string, tickets []TicketInfo) error {
-	subject := fmt.Sprintf("Your BusBook Tickets - %s", reference)
+	subject := fmt.Sprintf("Your GUV Tickets - %s", reference)
 
 	body, err := renderTemplate(ticketInvoiceHTML, map[string]interface{}{
 		"Name":      name,
@@ -115,7 +115,7 @@ const emailVerificationHTML = `
 <head><meta charset="utf-8"></head>
 <body style="font-family: Arial, sans-serif; background: #f4f4f4; padding: 40px;">
   <div style="max-width: 600px; margin: 0 auto; background: white; border-radius: 12px; padding: 32px;">
-    <h2 style="color: #2563eb;">Welcome to BusBook!</h2>
+    <h2 style="color: #2563eb;">Welcome to GUV!</h2>
     <p>Hi {{.Name}},</p>
     <p>Thanks for signing up! Please verify your email address by clicking the button below:</p>
     <a href="{{.Link}}" style="display: inline-block; background: #2563eb; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: bold; margin: 16px 0;">
@@ -124,7 +124,7 @@ const emailVerificationHTML = `
     <p style="color: #666; font-size: 14px;">Or copy this link: {{.Link}}</p>
     <p style="color: #666; font-size: 14px;">This link expires in 24 hours.</p>
     <hr style="border: none; border-top: 1px solid #eee; margin: 24px 0;">
-    <p style="color: #999; font-size: 12px;">BusBook &mdash; {{.AppURL}}</p>
+    <p style="color: #999; font-size: 12px;">GUV &mdash; {{.AppURL}}</p>
   </div>
 </body>
 </html>`
@@ -144,7 +144,7 @@ const passwordResetHTML = `
     <p style="color: #666; font-size: 14px;">Or copy this link: {{.Link}}</p>
     <p style="color: #666; font-size: 14px;">This link expires in 1 hour. If you didn't request this, ignore this email.</p>
     <hr style="border: none; border-top: 1px solid #eee; margin: 24px 0;">
-    <p style="color: #999; font-size: 12px;">BusBook &mdash; {{.AppURL}}</p>
+    <p style="color: #999; font-size: 12px;">GUV &mdash; {{.AppURL}}</p>
   </div>
 </body>
 </html>`
@@ -178,7 +178,7 @@ const ticketInvoiceHTML = `
 
     <p style="color: #666; font-size: 13px;">Keep your booking reference and the QR ticket shown when you booked: you need them at boarding.</p>
     <hr style="border: none; border-top: 1px solid #eee; margin: 24px 0;">
-    <p style="color: #999; font-size: 12px;">BusBook &mdash; {{.AppURL}}</p>
+    <p style="color: #999; font-size: 12px;">GUV &mdash; {{.AppURL}}</p>
   </div>
 </body>
 </html>`

@@ -264,7 +264,7 @@ func notifyPaymentSuccess(p *payments.Payment, meta PendingBookingMetadata, tick
 		log.Printf("[PAYMENT] Voyage illisible pour les billets %s : %v", ref, err)
 	}
 
-	SendText(jid, fmt.Sprintf("✅ PAIEMENT CONFIRMÉ !\n\n🧾 REÇU DE FACTURATION :\n- Réservation : %s\n- ID Transaction : %s\n- Mode de paiement : %s\n- Montant : %.2f %s\n- Date & Heure : %s\n- Statut : Confirmé & Validé\n\n🎟️ Vos billet(s) sont désormais OFFICIELLEMENT CONFIRMÉ(S).\n⚠️ Veuillez présenter ce(s) billet(s) ou votre code de réservation lors de l'embarquement pour vérification.\n\n🚌 Toute l'équipe d'AyaleTrans vous souhaite un très bon voyage !\n\n📞 Assistance Client :\n- Tél & WhatsApp : +243974645174",
+	SendText(jid, fmt.Sprintf("✅ PAIEMENT CONFIRMÉ !\n\n🧾 REÇU DE FACTURATION :\n- Réservation : %s\n- ID Transaction : %s\n- Mode de paiement : %s\n- Montant : %.2f %s\n- Date & Heure : %s\n- Statut : Confirmé & Validé\n\n🎟️ Vos billet(s) sont désormais OFFICIELLEMENT CONFIRMÉ(S).\n⚠️ Veuillez présenter ce(s) billet(s) ou votre code de réservation lors de l'embarquement pour vérification.\n\n🚌 Toute l'équipe de GUV vous souhaite un très bon voyage !\n\n📞 Assistance Client :\n- Tél & WhatsApp : +243974645174",
 		ref, p.Reference, meta.PaymentType, p.Amount, p.Currency, p.CreatedAt.In(zone).Format("02/01/2006 15:04:05")))
 
 	if results := enrichJourneys(journeys); len(results) > 0 {

@@ -69,7 +69,7 @@ export default function Auth() {
           </Link>
           <h1 className="text-xl font-bold mt-4">
             <span className="text-gray-900">{t("auth.welcomeTo")} </span>
-            <span className="text-gradient">AyaleTrans</span>
+            <span className="text-gradient">GUV</span>
           </h1>
           <p className="text-sm text-gray-500 mt-1">
             {mode === "login" ? t("auth.loginSubtitle") : t("auth.registerSubtitle")}

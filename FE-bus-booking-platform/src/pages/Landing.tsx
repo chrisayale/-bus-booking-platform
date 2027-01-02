@@ -17,7 +17,7 @@ const testimonials = [
   {
     name: "Amina B.",
     avatar: "👩🏾‍💼",
-    text: "I book my weekly trips from Kinshasa to Lubumbashi with BusBook. The QR tickets save so much time at the station!",
+    text: "I book my weekly trips from Kinshasa to Lubumbashi with GUV. The QR tickets save so much time at the station!",
     rating: 5,
     trip: "kinshasa → lubumbashi",
   },
@@ -533,11 +533,11 @@ export default function Landing() {
           <div className="flex flex-col md:flex-row items-center justify-between gap-4 text-sm text-gray-500">
             <div className="flex items-center gap-2">
               <Bus className="h-5 w-5 text-travel-500" />
-              <span className="font-semibold text-gray-700">Ayale<span className="text-travel-500">Trans</span></span>
+              <span className="font-semibold text-gray-700">GUV</span>
               <span className="hidden sm:inline">&middot; {t("landing.footerTagline")}</span>
             </div>
             <div className="flex items-center gap-4">
-              <span>© {new Date().getFullYear()} AyaleTrans</span>
+              <span>© {new Date().getFullYear()} GUV</span>
               <span className="text-gray-300">|</span>
               <span>{t("landing.footerMadeIn")}</span>
             </div>

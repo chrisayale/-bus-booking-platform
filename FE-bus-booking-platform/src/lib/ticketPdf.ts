@@ -73,7 +73,7 @@ export async function downloadTicketPdf(data: TicketDownloadData, mode: "downloa
   // Brand name
    // Brand name
   doc.setFontSize(11)
-  doc.text(agencyName || "AyaleTrans", margin + 13, margin + 6.5)
+  doc.text(agencyName || "GUV", margin + 13, margin + 6.5)
 
   // Booking reference
   doc.setFont("helvetica", "normal")
