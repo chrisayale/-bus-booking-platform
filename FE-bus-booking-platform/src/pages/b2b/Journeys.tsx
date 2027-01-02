@@ -67,7 +67,7 @@ export default function Journeys() {
 
   const updateStatus = async (id: string, status: string) => {
     try {
-      await api.patch(`/journeys/${id}/status`, { status })
+      await api.put(`/journeys/${id}/status`, { status })
       setJourneys(journeys.map((j) => (j.id === id ? { ...j, status: status as Journey["status"] } : j)))
     } catch (err) {
       alert((err as Error).message)

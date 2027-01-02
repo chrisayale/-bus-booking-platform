@@ -1,39 +1,66 @@
-export interface DashboardStats {
-  total_buses: number
-  active_buses: number
-  total_routes: number
-  total_journeys: number
-  upcoming_journeys: number
-  total_bookings: number
-  total_revenue: number
-  active_tickets: number
-  checked_in: number
-  missed_tickets: number
-  canceled_tickets: number
-  seat_occupancy: number
-  monthly_revenue: MonthlyRevenue[]
-  popular_routes: PopularRoute[]
-  recent_journeys: JourneySummary[]
+export type OverviewPeriod = "7d" | "30d" | "12w" | "12m"
+
+/** Answer of GET /analytics/overview. Dates are local to the agency, without a time zone. */
+export interface Overview {
+  updated_at: string
+  today: string
+  start: string
+  collected: number
+  collected_before: number
+  booked: number
+  booked_before: number
+  seats_offered: number
+  seats_filled: number
+  to_collect: number
+  to_collect_tickets: number
+  to_collect_soon: number
+  overdue_journeys: number
+  trend: TrendPoint[]
+  methods: MethodTotal[]
+  tickets: TicketBreakdown
+  routes: RouteTotal[]
+  departures: Departure[]
+  fleet: { vehicles: number; active_vehicles: number; routes: number; upcoming: number }
 }
 
-export interface MonthlyRevenue {
-  month: string
-  year: number
+export interface TrendPoint {
+  start: string
+  end: string
   amount: number
+  tickets: number
 }
 
-export interface PopularRoute {
-  route_name: string
+export interface MethodTotal {
+  method: "cash" | "mobile_money" | "card" | "unknown"
+  amount: number
+  tickets: number
+}
+
+export interface TicketBreakdown {
+  active: number
+  checked_in: number
+  missed: number
+  cancelled: number
+}
+
+export interface RouteTotal {
+  id: string
   origin: string
   destination: string
-  ticket_count: number
+  amount: number
+  tickets: number
 }
 
-export interface JourneySummary {
+export interface Departure {
   id: string
-  departure_date: string
-  departure_time: string
-  status: string
-  booked_seats: number
-  total_seats: number
+  origin: string
+  destination: string
+  vehicle: string
+  vehicle_type: string
+  departs_at: string
+  status: "scheduled" | "boarding"
+  late: boolean
+  booked: number
+  seats: number
+  to_collect: number
 }

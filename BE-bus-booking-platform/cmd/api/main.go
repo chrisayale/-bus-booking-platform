@@ -311,6 +311,7 @@ func main() {
         analytics.Use(middleware.RoleMiddleware("owner", "platform_admin", "super_admin"))
         {
             analytics.GET("/dashboard", analyticsHandler.GetDashboardStats)
+            analytics.GET("/overview", analyticsHandler.GetOverview)
             analytics.GET("/report", analyticsHandler.GetRevenueReport)
         }
 
